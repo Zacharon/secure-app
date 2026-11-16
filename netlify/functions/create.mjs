@@ -3,11 +3,11 @@
 import { getStore } from "@netlify/blobs";
 
 import { handleCreate } from "../../src/server/handlers.js";
-import { STORE_NAME, createSecretStore } from "../../src/server/store.js";
+import { createSecretStore, storeNameForContext } from "../../src/server/store.js";
 
-export default async (request) =>
+export default async (request, context) =>
   handleCreate(request, {
-    store: createSecretStore(getStore({ name: STORE_NAME, consistency: "strong" })),
+    store: createSecretStore(getStore({ name: storeNameForContext(context?.deploy?.context), consistency: "strong" })),
   });
 
 export const config = {

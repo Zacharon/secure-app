@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { encryptSecret } from "../public/js/crypto.js";
+import { encryptSecret, redemptionProof } from "../public/js/crypto.js";
 import { ID_PATTERN, LIMITS } from "../public/js/limits.js";
 import { RequestError } from "../src/server/http.js";
 import { expiryOf, isExpired, isLive, isWellFormedId, newId } from "../src/server/ids.js";
@@ -10,8 +10,9 @@ import { validateCreate, validateReveal } from "../src/server/validate.js";
 const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
 
 async function validBody() {
-  const { ciphertext, iv } = await encryptSecret("synthetic");
-  return { v: 1, ciphertext, iv, ttl: 3600 };
+  const { ciphertext, iv, key } = await encryptSecret("synthetic");
+  const { verifierHash } = await redemptionProof(key);
+  return { v: 1, ciphertext, iv, ttl: 3600, verifierHash };
 }
 
 const refused = (action) => assert.throws(action, (error) => error instanceof RequestError && error.code === "invalid_request");
@@ -54,16 +55,40 @@ test("create bodies of any other shape are refused", async () => {
     { ...body, ttl: "3600" },
     { ...body, ttl: 604801 },
     { ...body, ttl: null },
+    { v: body.v, ciphertext: body.ciphertext, iv: body.iv, ttl: body.ttl },
+    { ...body, verifierHash: "" },
+    { ...body, verifierHash: body.verifierHash.slice(1) },
+    { ...body, verifierHash: `${body.verifierHash}A` },
+    { ...body, verifierHash: `${body.verifierHash.slice(1)}+` },
+    { ...body, verifierHash: 7 },
   ];
   for (const candidate of bad) {
     refused(() => validateCreate(candidate));
   }
 });
 
-test("reveal accepts only { id } with a well-formed id", () => {
+test("reveal accepts only { id, verifier } with both well-formed", async () => {
   const id = newId(3600, NOW);
-  assert.deepEqual(validateReveal({ id }), { id });
-  for (const candidate of [null, [], {}, { id, extra: 1 }, { id: "" }, { id: 5 }, { id: `${id} ` }, { id: `/${id}` }, { ID: id }]) {
+  const { verifier } = await redemptionProof((await encryptSecret("x")).key);
+  assert.deepEqual(validateReveal({ id, verifier }), { id, verifier });
+  for (const candidate of [
+    null,
+    [],
+    {},
+    { id },
+    { verifier },
+    { id, verifier, extra: 1 },
+    { id: "", verifier },
+    { id: 5, verifier },
+    { id: `${id} `, verifier },
+    { id: `/${id}`, verifier },
+    { ID: id, verifier },
+    { id, verifier: "" },
+    { id, verifier: verifier.slice(1) },
+    { id, verifier: `${verifier}A` },
+    { id, verifier: `${verifier.slice(1)}=` },
+    { id, verifier: 12 },
+  ]) {
     refused(() => validateReveal(candidate));
   }
 });

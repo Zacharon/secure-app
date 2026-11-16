@@ -37,6 +37,37 @@ export function createReadThenDeleteStore(blobs) {
 }
 
 /**
+ * The consume from before the cross-vendor review: claim, read back, delete,
+ * with no second look at expiry or at the ciphertext. A reader that held the
+ * ciphertext while another reader won, the id expired and the sweep removed
+ * the claim, can then claim again and return it.
+ */
+export function createNoRecheckStore(blobs) {
+  return {
+    ...createSecretStore(blobs),
+    async consume(id) {
+      const stored = await blobs.get(SECRET_PREFIX + id);
+      if (stored === null) {
+        return null;
+      }
+      const nonce = globalThis.crypto.randomUUID();
+      const { modified } = await blobs.set(CLAIM_PREFIX + id, nonce, { onlyIfNew: true });
+      if (!modified || (await blobs.get(CLAIM_PREFIX + id)) !== nonce) {
+        return null;
+      }
+      await blobs.delete(SECRET_PREFIX + id);
+      return JSON.parse(stored);
+    },
+  };
+}
+
+/** Ignores the redemption verifier: anyone who knows an id can burn the secret. */
+export function createNoVerifierStore(blobs) {
+  const real = createSecretStore(blobs);
+  return { ...real, consume: (id, options = {}) => real.consume(id, { ...options, verify: () => true }) };
+}
+
+/**
  * Claims with a create-only write but does not read the claim back. Correct
  * when the store's create-only write is atomic. Used by scripts/race-probe.mjs
  * to show what the read-back in the real store adds on a store where it is not.

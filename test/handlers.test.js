@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { decryptSecret, encryptSecret } from "../public/js/crypto.js";
+import { decryptSecret, encryptSecret, redemptionProof, toBase64Url } from "../public/js/crypto.js";
 import { LIMITS } from "../public/js/limits.js";
 import { checkHeaderPolicy } from "../scripts/lib/policy.mjs";
 import { handleCreate, handleReveal, handleSweep } from "../src/server/handlers.js";
@@ -9,17 +9,28 @@ import { API_HEADERS, ERRORS } from "../src/server/http.js";
 import { newId } from "../src/server/ids.js";
 import { LOG_FIELDS, createLogger, idTag } from "../src/server/log.js";
 import { MemoryBlobs } from "../src/server/memory-blobs.js";
-import { INTAKE_KEY, createSecretStore } from "../src/server/store.js";
-import { createReadThenDeleteStore, createReplayStore } from "./fixtures/broken-stores.js";
+import { BRAKE_KEY, CLAIM_GRACE_SECONDS, OWNER_SWITCH_KEY, createSecretStore } from "../src/server/store.js";
+import { createNoRecheckStore, createReadThenDeleteStore, createReplayStore } from "./fixtures/broken-stores.js";
 
 const ORIGIN = "https://burn-note.test";
 const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
 
-function setup(storeFactory = createSecretStore) {
+// Verifiers made by sealed(), by the hash the create request carries.
+const verifiers = new Map();
+const strayVerifier = () => toBase64Url(crypto.getRandomValues(new Uint8Array(LIMITS.verifierBytes)));
+
+// `reveal({ id })` adds the verifier the sender's browser holds, as the real
+// page does. `revealRaw` sends the body as given.
+function setup(storeFactory = createSecretStore, wrap = (blobs) => blobs) {
   const blobs = new MemoryBlobs();
+  const verifierById = new Map();
+  const withVerifier = (body) =>
+    typeof body === "object" && body !== null && !Array.isArray(body) && "id" in body && !("verifier" in body)
+      ? { ...body, verifier: verifierById.get(body.id) ?? strayVerifier() }
+      : body;
   const logLines = [];
   const state = { now: NOW };
-  const options = { store: storeFactory(blobs), now: () => state.now, log: createLogger((line) => logLines.push(line)) };
+  const options = { store: storeFactory(wrap(blobs)), now: () => state.now, log: createLogger((line) => logLines.push(line)) };
   const request = (pathname, body, { method = "POST", headers = {} } = {}) =>
     new Request(ORIGIN + pathname, {
       method,
@@ -31,14 +42,23 @@ function setup(storeFactory = createSecretStore) {
     logLines,
     state,
     options,
-    create: (body, extra) => handleCreate(request("/api/secrets", body, extra), options),
-    reveal: (body, extra) => handleReveal(request("/api/secrets/reveal", body, extra), options),
+    async create(body, extra) {
+      const response = await handleCreate(request("/api/secrets", body, extra), options);
+      if (response.status === 201 && verifiers.has(body?.verifierHash)) {
+        verifierById.set((await response.clone().json()).id, verifiers.get(body.verifierHash));
+      }
+      return response;
+    },
+    reveal: (body, extra) => handleReveal(request("/api/secrets/reveal", withVerifier(body), extra), options),
+    revealRaw: (body, extra) => handleReveal(request("/api/secrets/reveal", body, extra), options),
   };
 }
 
 async function sealed(plaintext = "synthetic secret", ttl = 3600) {
   const { ciphertext, iv, key } = await encryptSecret(plaintext);
-  return { body: { v: 1, ciphertext, iv, ttl }, key };
+  const { verifier, verifierHash } = await redemptionProof(key);
+  verifiers.set(verifierHash, verifier);
+  return { body: { v: 1, ciphertext, iv, ttl, verifierHash }, key, verifier };
 }
 
 test("create stores a ciphertext and reveal returns it once", async () => {
@@ -111,7 +131,7 @@ test("an expired id is refused without a store read", async () => {
   const options = { store: createSecretStore(counted), now: () => NOW + 2 * 3600 * 1000, log: () => {} };
   const id = newId(3600, NOW);
   const response = await handleReveal(
-    new Request(`${ORIGIN}/api/secrets/reveal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) }),
+    new Request(`${ORIGIN}/api/secrets/reveal`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, verifier: strayVerifier() }) }),
     options,
   );
   assert.equal(response.status, 404);
@@ -247,12 +267,12 @@ test("the kill switch closes intake but leaves stored secrets readable", async (
   const app = setup();
   const { body } = await sealed();
   const { id } = await (await app.create(body)).json();
-  await app.blobs.set(INTAKE_KEY, "closed");
+  await app.blobs.set(OWNER_SWITCH_KEY, "closed");
   const refused = await app.create(body);
   assert.equal(refused.status, 503);
   assert.deepEqual(await refused.json(), { error: "intake_closed" });
   assert.equal((await app.reveal({ id })).status, 200);
-  await app.blobs.delete(INTAKE_KEY);
+  await app.blobs.delete(OWNER_SWITCH_KEY);
   assert.equal((await app.create(body)).status, 201);
 });
 
@@ -264,19 +284,26 @@ test("the sweep deletes what has expired, keeps what has not, and manages the br
   await app.reveal({ id: readNow.id });
   await app.blobs.set("s/not-an-id", "junk");
 
-  const limits = { maxStoredSecrets: 2 };
+  const limits = { intakeThreshold: 2 };
   let result = await handleSweep({ ...app.options, limits });
   assert.deepEqual(result, { stored: 2, deleted: 1, skipped: 0, intake: "full" });
   assert.equal((await app.create((await sealed()).body)).status, 503);
 
+  // Just past expiry: the expired ciphertext goes, the claim marker stays.
   app.state.now = NOW + 3601 * 1000;
   result = await handleSweep({ ...app.options, limits });
-  assert.deepEqual(result, { stored: 1, deleted: 2, skipped: 0, intake: "open" });
-  assert.deepEqual(app.blobs.keys(), [`s/${long.id}`]);
+  assert.deepEqual(result, { stored: 1, deleted: 1, skipped: 0, intake: "open" });
+  assert.deepEqual(app.blobs.keys().sort(), [`c/${readNow.id}`, `s/${long.id}`].sort());
   assert.equal(app.blobs.keys().includes(`s/${short.id}`), false);
 
+  // Past expiry plus the grace period: the claim marker goes too.
+  app.state.now = NOW + (3600 + CLAIM_GRACE_SECONDS + 1) * 1000;
+  result = await handleSweep({ ...app.options, limits });
+  assert.deepEqual(result, { stored: 1, deleted: 1, skipped: 0, intake: "open" });
+  assert.deepEqual(app.blobs.keys(), [`s/${long.id}`]);
+
   // The owner's kill switch is never cleared by the sweep.
-  await app.blobs.set(INTAKE_KEY, "closed");
+  await app.blobs.set(OWNER_SWITCH_KEY, "closed");
   result = await handleSweep({ ...app.options, limits });
   assert.equal(result.intake, "closed");
 });
@@ -288,4 +315,132 @@ test("the sweep stops deleting at its per-run limit and says so", async () => {
   }
   const result = await handleSweep({ ...app.options, limits: { maxDeletesPerRun: 3 } });
   assert.deepEqual(result, { stored: 0, deleted: 3, skipped: 2, intake: "open" });
+});
+
+// Regression tests for the cross-vendor review (DIRECTION.md, section 4).
+
+/**
+ * Reader A reads the ciphertext one second before expiry and stalls inside
+ * the store. Reader B reveals the secret. The id expires and a sweep well past
+ * the claim grace period deletes B's claim marker. Then A carries on.
+ */
+async function pausedReaderInterleaving(storeFactory) {
+  let release = null;
+  let armed = false;
+  const app = setup(storeFactory, (blobs) => ({
+    ...blobs,
+    get: async (key) => {
+      const value = await blobs.get(key);
+      if (armed && key.startsWith("s/") && release === null) {
+        await new Promise((resolve) => (release = resolve));
+      }
+      return value;
+    },
+    set: (...args) => blobs.set(...args),
+    delete: (...args) => blobs.delete(...args),
+    list: (...args) => blobs.list(...args),
+  }));
+  const { body, key } = await sealed("paused reader", 3600);
+  const { id } = await (await app.create(body)).json();
+  app.state.now = NOW + 3600 * 1000 - 1000;
+  armed = true;
+  const readerA = app.reveal({ id });
+  while (release === null) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  const readerB = await app.reveal({ id });
+  app.state.now = NOW + (3600 + CLAIM_GRACE_SECONDS + 60) * 1000;
+  await handleSweep({ ...app.options });
+  release();
+  const a = await readerA;
+  const decrypted = [];
+  for (const response of [a, readerB]) {
+    if (response.status === 200) {
+      decrypted.push(await decryptSecret(await response.json(), key));
+    }
+  }
+  return { a: a.status, b: readerB.status, decrypted };
+}
+
+test("regression: a reader paused across another read, the expiry and a sweep gets 404", async () => {
+  const { a, b, decrypted } = await pausedReaderInterleaving(createSecretStore);
+  assert.equal(b, 200);
+  assert.equal(a, 404);
+  assert.deepEqual(decrypted, ["paused reader"]);
+});
+
+test("negative control: without the post-claim check the same interleaving gives two 200s", async () => {
+  const { a, b, decrypted } = await pausedReaderInterleaving(createNoRecheckStore);
+  assert.deepEqual([a, b], [200, 200]);
+  assert.deepEqual(decrypted, ["paused reader", "paused reader"]);
+});
+
+test("regression: the owner closing intake during a sweep that lifts the brake stays closed", async () => {
+  let release;
+  const paused = new Promise((resolve) => (release = resolve));
+  const app = setup(createSecretStore, (blobs) => ({
+    get: async (key) => {
+      const value = await blobs.get(key);
+      if (key === BRAKE_KEY) {
+        await paused;
+      }
+      return value;
+    },
+    set: (...args) => blobs.set(...args),
+    delete: (...args) => blobs.delete(...args),
+    list: (...args) => blobs.list(...args),
+  }));
+  await app.blobs.set(BRAKE_KEY, "full");
+  const sweeping = handleSweep({ ...app.options, limits: { intakeThreshold: 2 } });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await app.blobs.set(OWNER_SWITCH_KEY, "closed");
+  release();
+  const result = await sweeping;
+  assert.equal(result.intake, "closed");
+  assert.equal(await app.blobs.get(BRAKE_KEY), null, "the sweep lifted only its own brake");
+  assert.equal(await app.blobs.get(OWNER_SWITCH_KEY), "closed");
+  assert.equal((await app.create((await sealed()).body)).status, 503);
+});
+
+test("regression: an id alone, or a wrong verifier, cannot burn a secret", async () => {
+  const app = setup();
+  const { body, verifier, key } = await sealed("needs the verifier");
+  const { id } = await (await app.create(body)).json();
+  assert.equal((await app.revealRaw({ id })).status, 400);
+  assert.equal((await app.revealRaw({ id, verifier: strayVerifier() })).status, 404);
+  assert.equal((await app.revealRaw({ id, verifier: key })).status, 404, "the encryption key is not the verifier");
+  // One character wrong. Not the last: its two padding bits mean some changes
+  // to it decode to the same bytes, and so to the right verifier.
+  const swap = (char) => (char === "A" ? "B" : "A");
+  assert.equal((await app.revealRaw({ id, verifier: `${verifier.slice(0, -2)}${swap(verifier.at(-2))}${verifier.at(-1)}` })).status, 404);
+  assert.deepEqual(app.blobs.keys(), [`s/${id}`], "nothing was claimed");
+  const right = await app.revealRaw({ id, verifier });
+  assert.equal(right.status, 200);
+  assert.equal(await decryptSecret(await right.json(), key), "needs the verifier");
+});
+
+test("the create request carries only the verifier's hash, and the stored record never leaves", async () => {
+  const app = setup();
+  const { body, verifier } = await sealed();
+  assert.notEqual(body.verifierHash, verifier);
+  const { id } = await (await app.create(body)).json();
+  const stored = JSON.parse(await app.blobs.get(`s/${id}`));
+  assert.equal(stored.verifierHash, body.verifierHash);
+  assert.equal(JSON.stringify(stored).includes(verifier), false);
+  const response = await (await app.reveal({ id })).json();
+  assert.deepEqual(Object.keys(response).sort(), ["ciphertext", "iv", "v"]);
+});
+
+test("purge selects stored secrets by expiry range and never claim markers", async () => {
+  const { selectForPurge } = await import("../scripts/purge.mjs");
+  const day = 86400 * 1000;
+  const oneDay = newId(86400, NOW);
+  const sevenDays = newId(604800, NOW);
+  const listing = {
+    blobs: [{ key: `s/${oneDay}` }, { key: `s/${sevenDays}` }, { key: `c/${sevenDays}` }, { key: "meta/closed" }, { key: "s/not-an-id" }],
+  };
+  assert.deepEqual(selectForPurge(listing, { afterMs: NOW + 2 * day }), [`s/${sevenDays}`]);
+  assert.deepEqual(selectForPurge(listing, { afterMs: NOW, beforeMs: NOW + 2 * day }), [`s/${oneDay}`]);
+  assert.deepEqual(selectForPurge(listing.blobs, { afterMs: NOW }).sort(), [`s/${oneDay}`, `s/${sevenDays}`].sort());
+  assert.deepEqual(selectForPurge(listing, { afterMs: NOW + 30 * day }), []);
 });
