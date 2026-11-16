@@ -55,7 +55,7 @@ test("regression: malformed or foreign JSON is unknown, including a truncated 40
   assert.equal(verdict(404, '{"error": "toString"}'), "unknown", "inherited names are not error codes");
 });
 
-test("no input at all is classified as gone", () => {
+test("no input of any kind is ever classified as gone", () => {
   const statuses = [200, 204, 301, 400, 403, 404, 405, 410, 429, 500, 502];
   const bodies = ["", "Not Found", "{}", '{"error":"not_found"}', '{"error":"not_found"', "<html></html>"];
   for (const status of statuses) {
