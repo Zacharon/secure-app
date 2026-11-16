@@ -12,7 +12,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { decryptSecret, encryptSecret } from "../public/js/crypto.js";
+import { decryptSecret, encryptSecret, redemptionProof } from "../public/js/crypto.js";
 import { checkHeaderPolicy } from "../scripts/lib/policy.mjs";
 import { runLiveCheck } from "../scripts/live-check.mjs";
 import { startLocalServer } from "../scripts/local-server.mjs";
@@ -26,7 +26,8 @@ test("emulator mode: the real function files create, reveal once and refuse a se
   const server = await startLocalServer({ mode: "emulator" });
   try {
     const { ciphertext, iv, key } = await encryptSecret("over real HTTP");
-    const created = await post(server.url, "/api/secrets", { v: 1, ciphertext, iv, ttl: 3600 });
+    const { verifier, verifierHash } = await redemptionProof(key);
+    const created = await post(server.url, "/api/secrets", { v: 1, ciphertext, iv, ttl: 3600, verifierHash });
     assert.equal(created.status, 201);
     assert.deepEqual(checkHeaderPolicy(created.headers, "api"), []);
     const { id } = await created.json();
@@ -34,11 +35,11 @@ test("emulator mode: the real function files create, reveal once and refuse a se
     const viaGet = await fetch(`${server.url}/api/secrets/reveal`);
     assert.notEqual(viaGet.status, 200);
 
-    const first = await post(server.url, "/api/secrets/reveal", { id });
+    const first = await post(server.url, "/api/secrets/reveal", { id, verifier });
     assert.equal(first.status, 200);
     assert.equal(await decryptSecret(await first.json(), key), "over real HTTP");
 
-    const second = await post(server.url, "/api/secrets/reveal", { id });
+    const second = await post(server.url, "/api/secrets/reveal", { id, verifier });
     assert.equal(second.status, 404);
     assert.deepEqual(await second.json(), { error: "not_found" });
   } finally {
@@ -77,7 +78,8 @@ test("the live-check script passes against the stand-in, memory mode", async () 
       assert.ok(names.includes(expected), expected);
     }
     // TLS and rate limiting cannot be checked locally, and the script says so.
-    assert.deepEqual(result.checks.filter((check) => check.skipped).map((check) => check.name), ["http redirects to https", "rate limit"]);
+    assert.deepEqual(result.checks.filter((check) => check.skipped).map((check) => check.name), ["http redirects to https", "rate limit", "previous deploy"]);
+    assert.ok(names.includes("the id alone cannot burn a secret"));
   } finally {
     await server.close();
   }
@@ -95,11 +97,25 @@ test("the live-check script passes against the stand-in, emulator mode, one read
   }
 });
 
+test("the live-check script reports an earlier deploy whose API still answers", async () => {
+  const current = await startLocalServer({ mode: "memory", log: () => {} });
+  const previous = await startLocalServer({ mode: "memory", log: () => {} });
+  try {
+    const result = await runLiveCheck(current.url, { readers: 1, previousUrl: previous.url });
+    const probe = result.checks.find((check) => check.name === "previous deploy");
+    assert.equal(probe.pass, false);
+    assert.match(probe.detail, /still answers/);
+  } finally {
+    await current.close();
+    await previous.close();
+  }
+});
+
 test("the deploy script only plans unless told to deploy", () => {
   const result = spawnSync(process.execPath, ["scripts/deploy.mjs", "--json"], { cwd: ROOT, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   const plan = JSON.parse(result.stdout);
   assert.equal(plan.confirmed, false);
   assert.equal(plan.deployed, false);
-  assert.deepEqual(plan.plan.map((step) => step.split(" ")[0]), ["node", "netlify", "node"]);
+  assert.deepEqual(plan.plan.map((step) => step.split(" ").slice(0, 2).join(" ")), ["npm ci", "node demo.mjs", "netlify deploy", "node scripts/live-check.mjs"]);
 });

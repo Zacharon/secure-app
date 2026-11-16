@@ -2,6 +2,7 @@
 // Checks a running copy of the app from the outside, over HTTP.
 //
 //   node scripts/live-check.mjs <base-url> [--json] [--readers 8] [--probe-rate-limit]
+//                               [--previous <permalink of an earlier deploy>]
 //
 // This is the script that turns the README's "Not verified" list into
 // evidence once the site is deployed: headers as really served, the HTTPS
@@ -13,13 +14,18 @@
 // a burst of reveal requests for an id that does not exist, to see whether
 // the platform starts answering 429.
 //
+// With --previous it asks an earlier deploy's permalink whether its API still
+// answers. Netlify keeps every deploy reachable at its own address, and an
+// earlier production deploy uses the production store with its old code. A
+// "yes" means that deploy should be deleted or locked (docs/operations.md).
+//
 // The test suite runs it against the local stand-in server. It has not been
 // run against Netlify.
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { decryptSecret, encryptSecret, toBase64Url } from "../public/js/crypto.js";
+import { decryptSecret, encryptSecret, redemptionProof, toBase64Url } from "../public/js/crypto.js";
 import { LIMITS } from "../public/js/limits.js";
 import { finish, mark } from "./lib/cli.mjs";
 import { checkHeaderPolicy } from "./lib/policy.mjs";
@@ -37,10 +43,14 @@ function post(base, pathname, body) {
 
 async function createSecret(base) {
   const { ciphertext, iv, key } = await encryptSecret(PLAINTEXT);
-  const response = await post(base, "/api/secrets", { v: LIMITS.version, ciphertext, iv, ttl: LIMITS.ttlSeconds[0] });
+  const { verifier, verifierHash } = await redemptionProof(key);
+  const response = await post(base, "/api/secrets", { v: LIMITS.version, ciphertext, iv, ttl: LIMITS.ttlSeconds[0], verifierHash });
   const data = response.status === 201 ? await response.json() : null;
-  return { response, id: data?.id, key };
+  return { response, id: data?.id, key, verifier };
 }
+
+/** A well-formed verifier that matches nothing. */
+const strayVerifier = () => toBase64Url(crypto.getRandomValues(new Uint8Array(LIMITS.verifierBytes)));
 
 /** A well-formed id that was never issued. */
 function unknownId() {
@@ -48,7 +58,7 @@ function unknownId() {
   return `${expiry.toString(36)}.${toBase64Url(crypto.getRandomValues(new Uint8Array(LIMITS.idRandomBytes)))}`;
 }
 
-export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = false } = {}) {
+export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = false, previousUrl = null } = {}) {
   const base = new URL(baseUrl);
   const checks = [];
   const add = (name, pass, detail, skipped = false) => checks.push({ name, pass, skipped, detail });
@@ -97,7 +107,7 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
       add("simultaneous readers", false, "no secret was created");
       return;
     }
-    const responses = await Promise.all(Array.from({ length: readers }, () => post(base, "/api/secrets/reveal", { id: secret.id })));
+    const responses = await Promise.all(Array.from({ length: readers }, () => post(base, "/api/secrets/reveal", { id: secret.id, verifier: secret.verifier })));
     const winners = responses.filter((response) => response.status === 200);
     const others = responses.filter((response) => response.status !== 200).map((response) => response.status);
     const cleanLosers = others.every((status) => status === 404);
@@ -110,7 +120,7 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
       winners.length === 1 && cleanLosers && decrypted,
       `${readers} reads started together: ${winners.length} got the ciphertext, the rest returned ${[...new Set(others)].join(", ") || "nothing"}; the winner ${decrypted ? "decrypted correctly" : "did not decrypt"}`,
     );
-    const again = await post(base, "/api/secrets/reveal", { id: secret.id });
+    const again = await post(base, "/api/secrets/reveal", { id: secret.id, verifier: secret.verifier });
     add("second read fails", again.status === 404, `a later read of the same id returned ${again.status}`);
   });
 
@@ -118,7 +128,7 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
     const fresh = await createSecret(base);
     const get = await fetch(new URL("/api/secrets/reveal", base), { redirect: "manual" });
     const body = await get.text();
-    const afterGet = await post(base, "/api/secrets/reveal", { id: fresh.id });
+    const afterGet = await post(base, "/api/secrets/reveal", { id: fresh.id, verifier: fresh.verifier });
     add(
       "GET does not consume",
       get.status !== 200 && !body.includes("ciphertext") && afterGet.status === 200,
@@ -128,8 +138,17 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
 
   await step("bad input is refused", async () => {
     const oversized = await post(base, "/api/secrets", "x".repeat(LIMITS.maxCreateBodyBytes + 1));
-    const malformedId = await post(base, "/api/secrets/reveal", { id: "1" });
-    const unknown = await post(base, "/api/secrets/reveal", { id: unknownId() });
+    const malformedId = await post(base, "/api/secrets/reveal", { id: "1", verifier: strayVerifier() });
+    const unknown = await post(base, "/api/secrets/reveal", { id: unknownId(), verifier: strayVerifier() });
+    const target = await createSecret(base);
+    const idOnly = await post(base, "/api/secrets/reveal", { id: target.id });
+    const wrongVerifier = await post(base, "/api/secrets/reveal", { id: target.id, verifier: strayVerifier() });
+    const stillThere = await post(base, "/api/secrets/reveal", { id: target.id, verifier: target.verifier });
+    add(
+      "the id alone cannot burn a secret",
+      idOnly.status === 400 && wrongVerifier.status === 404 && stillThere.status === 200,
+      `id only ${idOnly.status}, wrong verifier ${wrongVerifier.status}, then the right verifier ${stillThere.status}`,
+    );
     const pass = oversized.status === 413 && malformedId.status === 400 && unknown.status === 404;
     add("bad input is refused", pass, `oversized body ${oversized.status}, malformed id ${malformedId.status}, unknown id ${unknown.status}`);
   });
@@ -144,11 +163,29 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
     let sent = 0;
     let limited = false;
     while (!limited && Date.now() < deadline) {
-      const burst = await Promise.all(Array.from({ length: 20 }, () => post(base, "/api/secrets/reveal", { id: unknownId() })));
+      const burst = await Promise.all(Array.from({ length: 20 }, () => post(base, "/api/secrets/reveal", { id: unknownId(), verifier: strayVerifier() })));
       sent += burst.length;
       limited = burst.some((response) => response.status === 429);
     }
     add("rate limit", limited, limited ? `a 429 arrived after ${sent} requests` : `no 429 after ${sent} requests in 25 seconds`);
+  });
+
+  await step("previous deploy", async () => {
+    if (!previousUrl) {
+      add("previous deploy", true, "skipped: pass --previous <permalink> to probe an earlier deploy", true);
+      return;
+    }
+    const answer = await post(new URL(previousUrl), "/api/secrets/reveal", { id: unknownId(), verifier: strayVerifier() });
+    const body = await answer.text();
+    // Any JSON error code, or a 200, means this deploy's functions are still running.
+    const apiAnswers = answer.status === 200 || /"error"s*:/.test(body);
+    add(
+      "previous deploy",
+      !apiAnswers,
+      apiAnswers
+        ? `the earlier deploy's API still answers (status ${answer.status}). Delete or lock that deploy: docs/operations.md`
+        : `the earlier deploy's API does not answer (status ${answer.status})`,
+    );
   });
 
   return { target: base.origin, pass: checks.every((check) => check.pass), checks };
@@ -158,11 +195,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const target = args.find((arg) => /^https?:\/\//.test(arg));
   if (!target) {
-    console.error("Usage: node scripts/live-check.mjs <base-url> [--json] [--readers 8] [--probe-rate-limit]");
+    console.error("Usage: node scripts/live-check.mjs <base-url> [--json] [--readers 8] [--probe-rate-limit] [--previous <permalink>]");
     process.exit(2);
   }
   const readers = args.includes("--readers") ? Number(args[args.indexOf("--readers") + 1]) : 8;
-  const result = await runLiveCheck(target, { readers, probeRateLimit: args.includes("--probe-rate-limit") });
+  const previousUrl = args.includes("--previous") ? args[args.indexOf("--previous") + 1] : null;
+  const result = await runLiveCheck(target, { readers, previousUrl, probeRateLimit: args.includes("--probe-rate-limit") });
   finish(result, (r) =>
     [
       `Live check of ${r.target}`,

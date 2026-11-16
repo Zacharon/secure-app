@@ -20,6 +20,7 @@ import path from "node:path";
 
 import { encryptSecret } from "../public/js/crypto.js";
 import { LIMITS } from "../public/js/limits.js";
+import { newId } from "../src/server/ids.js";
 import { MemoryBlobs } from "../src/server/memory-blobs.js";
 import { createSecretStore } from "../src/server/store.js";
 import { createClaimOnlyStore } from "../test/fixtures/broken-stores.js";
@@ -44,7 +45,7 @@ async function measure(blobs, storeFactory) {
   const winnersPerRound = [];
   let storeErrors = 0;
   for (let round = 0; round < rounds; round += 1) {
-    const id = `probe${round}.${"A".repeat(LIMITS.idRandomChars)}`;
+    const id = newId(3600, Date.now());
     await store.put(id, { v: LIMITS.version, ciphertext, iv });
     const attempt = () =>
       store.consume(id).catch(() => {

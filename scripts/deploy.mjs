@@ -7,8 +7,11 @@
 //   add --json for machine-readable output
 //
 // Without --confirm this script only reports what it would do. With it, the
-// script refuses to deploy unless the working tree is committed and the tests
-// and security checks pass, then calls the Netlify CLI.
+// script refuses to deploy unless the working tree is committed, reinstalls
+// node_modules exactly from the lockfile (npm ci --ignore-scripts), runs the
+// tests and security checks on that install, and only then calls the Netlify
+// CLI. So what is bundled is what the lockfile says, not whatever was in
+// node_modules before.
 //
 // It never logs in, creates a site or links one. Those are one-time steps the
 // owner does by hand; docs/deploy.md lists them.
@@ -16,7 +19,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { ROOT, finish, isOnPath, mark, run, toolPath } from "./lib/cli.mjs";
+import { ROOT, finish, isOnPath, mark, run, runNpm, toolPath } from "./lib/cli.mjs";
 
 const args = process.argv.slice(2);
 const confirm = args.includes("--confirm");
@@ -44,7 +47,12 @@ const result = {
   confirmed: confirm,
   commit,
   preconditions,
-  plan: ["node demo.mjs", `netlify ${deployArgs.join(" ")}`, "node scripts/live-check.mjs <the URL the deploy prints>"],
+  plan: [
+    "npm ci --ignore-scripts",
+    "node demo.mjs",
+    `netlify ${deployArgs.join(" ")}`,
+    "node scripts/live-check.mjs <the URL the deploy prints> --previous <the permalink of the deploy before>",
+  ],
   deployed: false,
   pass: true,
 };
@@ -53,8 +61,12 @@ if (confirm) {
   const ready = preconditions.every((item) => item.pass);
   let checksPass = false;
   if (ready) {
-    checksPass = run(process.execPath, ["demo.mjs"], { stdio: "inherit" }).status === 0;
-    preconditions.push({ name: "tests and security checks pass", pass: checksPass });
+    const installed = runNpm(["ci", "--ignore-scripts"], { stdio: "inherit" }).status === 0;
+    preconditions.push({ name: "clean install from the lockfile", pass: installed });
+    if (installed) {
+      checksPass = run(process.execPath, ["demo.mjs"], { stdio: "inherit" }).status === 0;
+      preconditions.push({ name: "tests and security checks pass", pass: checksPass });
+    }
   }
   if (ready && checksPass) {
     // The CLI is a .cmd shim on Windows, so it is started through a shell.

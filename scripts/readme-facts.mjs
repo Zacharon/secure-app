@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { LIMITS } from "../public/js/limits.js";
-import { SWEEP_DEFAULTS } from "../src/server/store.js";
+import { CLAIM_GRACE_SECONDS, SWEEP_DEFAULTS } from "../src/server/store.js";
 import { ROOT, wantsJson } from "./lib/cli.mjs";
 
 const START = "<!-- facts:start -->";
@@ -52,7 +52,20 @@ export async function collectFacts() {
     ["Rate limit, create", limit(create), "netlify/functions/create.mjs"],
     ["Rate limit, reveal", limit(reveal), "netlify/functions/reveal.mjs"],
     ["Expired-data sweep", sweep.schedule, "netlify/functions/sweep.mjs"],
-    ["Storage cap before intake closes", `${SWEEP_DEFAULTS.maxStoredSecrets} unread secrets`, "src/server/store.js"],
+    ["Hourly intake threshold (not a hard cap)", `${SWEEP_DEFAULTS.intakeThreshold} unread secrets, counted by the hourly sweep`, "src/server/store.js"],
+    [
+      "One client at the create limit reaches the threshold in",
+      `${(SWEEP_DEFAULTS.intakeThreshold / (create.rateLimit.windowLimit * (3600 / create.rateLimit.windowSize))).toFixed(1)} hours`,
+      "src/server/store.js, netlify/functions/create.mjs",
+    ],
+    [
+      "Addresses at the create limit that reach it within one hour",
+      `${Math.ceil(SWEEP_DEFAULTS.intakeThreshold / (create.rateLimit.windowLimit * (3600 / create.rateLimit.windowSize)))}`,
+      "src/server/store.js, netlify/functions/create.mjs",
+    ],
+    ["Longest that junk can keep intake closed, without a purge", lifetime(LIMITS.maxTtlSeconds), "public/js/limits.js"],
+    ["Claim marker kept after expiry", `${CLAIM_GRACE_SECONDS / 60} minutes`, "src/server/store.js"],
+    ["Redemption verifier", `${LIMITS.verifierBytes * 8} bits, HKDF-SHA256 from the key; the server stores only its SHA-256`, "public/js/limits.js"],
     ["Runtime dependencies", `${runtime.length} (${runtime.map(([name, version]) => `${name} ${version}`).join(", ")})`, "package.json"],
     ["Development dependencies", `${Object.keys(manifest.devDependencies).length} (${Object.keys(manifest.devDependencies).join(", ")})`, "package.json"],
     ["Packages in the lockfile", `${Object.keys(lock.packages).length - 1}`, "package-lock.json"],
