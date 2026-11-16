@@ -10,7 +10,12 @@ import { newId } from "../src/server/ids.js";
 import { LOG_FIELDS, createLogger, idTag } from "../src/server/log.js";
 import { MemoryBlobs } from "../src/server/memory-blobs.js";
 import { BRAKE_KEY, CLAIM_GRACE_SECONDS, OWNER_SWITCH_KEY, createSecretStore } from "../src/server/store.js";
-import { createNoRecheckStore, createReadThenDeleteStore, createReplayStore } from "./fixtures/broken-stores.js";
+import {
+  createExpiryBeforeReadStore,
+  createNoRecheckStore,
+  createReadThenDeleteStore,
+  createReplayStore,
+} from "./fixtures/broken-stores.js";
 
 const ORIGIN = "https://burn-note.test";
 const NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
@@ -30,7 +35,7 @@ function setup(storeFactory = createSecretStore, wrap = (blobs) => blobs) {
       : body;
   const logLines = [];
   const state = { now: NOW };
-  const options = { store: storeFactory(wrap(blobs)), now: () => state.now, log: createLogger((line) => logLines.push(line)) };
+  const options = { store: storeFactory(wrap(blobs), { now: () => state.now }), now: () => state.now, log: createLogger((line) => logLines.push(line)) };
   const request = (pathname, body, { method = "POST", headers = {} } = {}) =>
     new Request(ORIGIN + pathname, {
       method,
@@ -443,4 +448,62 @@ test("purge selects stored secrets by expiry range and never claim markers", asy
   assert.deepEqual(selectForPurge(listing, { afterMs: NOW, beforeMs: NOW + 2 * day }), [`s/${oneDay}`]);
   assert.deepEqual(selectForPurge(listing.blobs, { afterMs: NOW }).sort(), [`s/${oneDay}`, `s/${sevenDays}`].sort());
   assert.deepEqual(selectForPurge(listing, { afterMs: NOW + 30 * day }), []);
+});
+
+// Round 3 (cross-vendor re-review): a reader that stalls inside the second
+// read of the ciphertext, after winning the claim, while the clock passes the
+// expiry. Expiry must be decided after that read, just before the return.
+async function stallInSecondRead(storeFactory) {
+  let secretReads = 0;
+  let release = null;
+  const app = setup(storeFactory, (blobs) => ({
+    get: async (key) => {
+      const value = await blobs.get(key);
+      if (key.startsWith("s/")) {
+        secretReads += 1;
+        if (secretReads === 2) {
+          await new Promise((resolve) => (release = resolve));
+        }
+      }
+      return value;
+    },
+    set: (...args) => blobs.set(...args),
+    delete: (...args) => blobs.delete(...args),
+    list: (...args) => blobs.list(...args),
+  }));
+  const { body, key } = await sealed("stalled in the second read", 3600);
+  const { id } = await (await app.create(body)).json();
+  app.state.now = NOW + 3600 * 1000 - 1000;
+  const pending = app.reveal({ id });
+  while (release === null) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  app.state.now = NOW + 3600 * 1000 + 5000;
+  release();
+  const response = await pending;
+  const text = response.status === 200 ? await decryptSecret(await response.json(), key) : null;
+  return { status: response.status, text, secretReads };
+}
+
+test("regression: a reveal stalled in the post-claim read past expiry gets 404", async () => {
+  const { status, text, secretReads } = await stallInSecondRead(createSecretStore);
+  assert.equal(secretReads, 2, "the stall happened in the second read");
+  assert.equal(status, 404);
+  assert.equal(text, null);
+});
+
+test("negative control: with expiry checked before that read, the same stall returns a decryptable 200", async () => {
+  const { status, text } = await stallInSecondRead(createExpiryBeforeReadStore);
+  assert.equal(status, 200);
+  assert.equal(text, "stalled in the second read");
+});
+
+test("a reveal that finishes one second before expiry still succeeds", async () => {
+  const app = setup();
+  const { body, key } = await sealed("just in time", 3600);
+  const { id } = await (await app.create(body)).json();
+  app.state.now = NOW + 3600 * 1000 - 1000;
+  const response = await app.reveal({ id });
+  assert.equal(response.status, 200);
+  assert.equal(await decryptSecret(await response.json(), key), "just in time");
 });

@@ -70,11 +70,18 @@ export function createSecretStore(blobs) {
      * created the marker may return the ciphertext. The marker is kept until
      * CLAIM_GRACE_SECONDS after the id's expiry.
      *
-     * After winning the claim, the reader checks two things again before it
-     * returns anything: that the id has not expired, and that the ciphertext
-     * is still stored. A marker can only be created a second time after the
-     * sweep has removed the first, which is after expiry, so the expiry check
-     * refuses that reader even if it read the ciphertext long before.
+     * After winning the claim, the reader reads the ciphertext again, so what
+     * it returns is what was stored after its own claim. Expiry is decided
+     * once, by the caller's clock (`now`), after the last store call and just
+     * before the record is returned: no await separates that check from the
+     * return. A marker can only be created a second time after the sweep has
+     * removed the first, which is after expiry, so that check refuses such a
+     * reader however early it read. It also refuses a reader that stalled in
+     * any store call until after the expiry.
+     *
+     * Every earlier return releases nothing: no record exists, the verifier
+     * is wrong (nothing claimed), another request holds the claim, or the
+     * claim read back is not ours. None of them needs the clock.
      *
      * @param {object} options
      * @param {(record: object) => boolean} options.verify must return true
@@ -97,12 +104,8 @@ export function createSecretStore(blobs) {
       if ((await blobs.get(CLAIM_PREFIX + id)) !== nonce) {
         return null;
       }
-      // Third gate: the claim is fresh only if the secret is still live and
-      // still stored. A reader that held the ciphertext across another
-      // reader's success, the expiry and a sweep fails here.
-      if (isExpired(id, now())) {
-        return null;
-      }
+      // Third gate: the ciphertext must still be stored after our claim. A
+      // reader that held an old copy across another reader's success fails here.
       const current = await blobs.get(SECRET_PREFIX + id);
       if (current === null) {
         return null;
@@ -113,6 +116,11 @@ export function createSecretStore(blobs) {
         // The claim is already ours, so nobody else can read this secret. The
         // ciphertext stays until the sweep removes it. Report it and carry on.
         onDeleteError?.(error);
+      }
+      // Last gate, and the only expiry decision in this function: after every
+      // store call, with nothing awaited between it and the return.
+      if (isExpired(id, now())) {
+        return null;
       }
       return JSON.parse(current);
     },

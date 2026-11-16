@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { decryptSecret, encryptSecret, redemptionProof, toBase64Url } from "../public/js/crypto.js";
 import { LIMITS } from "../public/js/limits.js";
 import { finish, mark } from "./lib/cli.mjs";
+import { ERRORS } from "../src/server/http.js";
 import { checkHeaderPolicy } from "./lib/policy.mjs";
 
 const PLAINTEXT = "live-check synthetic secret, safe to delete";
@@ -176,19 +177,50 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
       return;
     }
     const answer = await post(new URL(previousUrl), "/api/secrets/reveal", { id: unknownId(), verifier: strayVerifier() });
-    const body = await answer.text();
-    // Any JSON error code, or a 200, means this deploy's functions are still running.
-    const apiAnswers = answer.status === 200 || /"error"s*:/.test(body);
-    add(
-      "previous deploy",
-      !apiAnswers,
-      apiAnswers
-        ? `the earlier deploy's API still answers (status ${answer.status}). Delete or lock that deploy: docs/operations.md`
-        : `the earlier deploy's API does not answer (status ${answer.status})`,
-    );
+    const verdict = classifyPreviousDeploy(answer.status, await answer.text());
+    const detail = {
+      live: `the earlier deploy's API still answers (status ${answer.status}). Delete or lock that deploy: docs/operations.md`,
+      gone: `the earlier deploy's API does not answer (status ${answer.status}, not an API response)`,
+      unknown: `cannot tell (status ${answer.status}): rate limited, a server error, or a response that is neither the API nor a plain not-found. Try again later`,
+    }[verdict];
+    checks.push({ name: "previous deploy", pass: verdict === "gone", skipped: false, state: verdict, detail });
   });
 
   return { target: base.origin, pass: checks.every((check) => check.pass), checks };
+}
+
+/**
+ * What an earlier deploy's answer to a reveal request means.
+ *
+ *   "live"     its function answered: the body is JSON from this API (an
+ *              error code from src/server/http.js with the status that code
+ *              always has, or a 200 carrying a ciphertext)
+ *   "gone"     a 404 whose body is not JSON: nothing runs at that path
+ *   "unknown"  anything else, including every 429 and 5xx, because a rate
+ *              limiter or a failing platform says nothing about the function
+ *
+ * The body is parsed with JSON.parse, never matched as text.
+ */
+export function classifyPreviousDeploy(status, bodyText) {
+  if (status === 429 || status >= 500) {
+    return "unknown";
+  }
+  let body;
+  try {
+    body = JSON.parse(bodyText);
+  } catch {
+    return status === 404 ? "gone" : "unknown";
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return "unknown";
+  }
+  if (typeof body.error === "string" && Object.hasOwn(ERRORS, body.error) && ERRORS[body.error] === status) {
+    return "live";
+  }
+  if (status === 200 && typeof body.ciphertext === "string") {
+    return "live";
+  }
+  return "unknown";
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -204,7 +236,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   finish(result, (r) =>
     [
       `Live check of ${r.target}`,
-      ...r.checks.map((check) => `  ${check.skipped ? "SKIP" : mark(check.pass)}  ${check.name}: ${check.detail}`),
+      ...r.checks.map((check) => `  ${check.skipped ? "SKIP" : check.state === "unknown" ? "UNKNOWN" : mark(check.pass)}  ${check.name}: ${check.detail}`),
       `Result: ${r.pass ? "PASS" : "FAIL"}`,
     ].join("\n"),
   );

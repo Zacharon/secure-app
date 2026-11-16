@@ -100,7 +100,7 @@ Every number in this README is in this table. The table is written by `node scri
 | Fact | Value | Read from |
 |---|---|---|
 | Security checks passing | 22 of 22 | `reports/security-checks.json` |
-| Tests passing | 120 of 120 | `reports/security-checks.json` |
+| Tests passing | 130 of 130 | `reports/security-checks.json` |
 | Largest secret | 4096 bytes of UTF-8 text | `public/js/limits.js` |
 | Stored size of every secret | 4114 bytes, whatever its length | `public/js/limits.js` |
 | Lifetimes offered | 1 hour, 1 day, 7 days | `public/js/limits.js` |
@@ -171,6 +171,7 @@ Stated plainly, because a reader should not have to find them.
 - **Anyone with the whole link can read the secret once.** The link is the credential for reading. If someone else opens it first, the intended recipient finds it dead, which is a signal and not a defence. Knowing only the id is no longer enough to burn a secret: the reveal needs the verifier derived from the key.
 - **Whoever controls the hosting account can serve altered JavaScript.** The page that encrypts is delivered by the same host that stores the ciphertext. A changed script could send the key along. This is true of every web page that encrypts in the browser, and it is why "zero-knowledge" is loose wording for this design. The account's two-factor setting matters more than anything in this repository.
 - **Nothing protects the sender's or the recipient's device.** Malware, a browser extension, a clipboard manager or someone looking at the screen sees the secret.
+- **Which clock decides expiry.** The id carries its expiry time. The reveal function decides whether that time has passed with its own clock (`Date.now()` in the deployed function), once, after its last store call and just before it returns the ciphertext. The hourly sweep uses its own clock and keeps claim markers for a grace period after expiry (see the facts table), which also covers drift between the two.
 - **A secret can be lost unread.** If the response is lost after the server has claimed the secret, it is gone. The design prefers losing a secret to showing it twice.
 - **The one-time guarantee under simultaneous readers depends on the hosted store.** It rests on a create-only write that Netlify documents as atomic. The local emulator's is not, and the hosted one has not been tested. See "The one-time read" in the threat model.
 - **A ciphertext is not bound to its id or lifetime.** The encryption's additional data names only the format. Anyone holding a ciphertext, the server included, could store it again under a new id and lifetime, and it would still decrypt with the original key. It would still need the original verifier hash to be read.

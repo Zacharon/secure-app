@@ -2,6 +2,7 @@
 // src/server/store.js. The tests must catch each one. Nothing in the app
 // imports this file.
 
+import { expiryOf } from "../../src/server/ids.js";
 import { createSecretStore } from "../../src/server/store.js";
 
 const SECRET_PREFIX = "s/";
@@ -57,6 +58,36 @@ export function createNoRecheckStore(blobs) {
       }
       await blobs.delete(SECRET_PREFIX + id);
       return JSON.parse(stored);
+    },
+  };
+}
+
+/**
+ * The round-2 order: expiry checked after the claim but before the second
+ * read of the ciphertext. A reader that stalls inside that read until after
+ * the expiry still returns the secret.
+ */
+export function createExpiryBeforeReadStore(blobs, { now }) {
+  return {
+    ...createSecretStore(blobs),
+    async consume(id) {
+      if ((await blobs.get(SECRET_PREFIX + id)) === null) {
+        return null;
+      }
+      const nonce = globalThis.crypto.randomUUID();
+      const { modified } = await blobs.set(CLAIM_PREFIX + id, nonce, { onlyIfNew: true });
+      if (!modified || (await blobs.get(CLAIM_PREFIX + id)) !== nonce) {
+        return null;
+      }
+      if (expiryOf(id) * 1000 <= now()) {
+        return null;
+      }
+      const current = await blobs.get(SECRET_PREFIX + id);
+      if (current === null) {
+        return null;
+      }
+      await blobs.delete(SECRET_PREFIX + id);
+      return JSON.parse(current);
     },
   };
 }

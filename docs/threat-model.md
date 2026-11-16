@@ -140,15 +140,18 @@ So there is no single call that returns a value and deletes it atomically. The s
 1. Read `s/<id>` with strong consistency. If it is absent, or the SHA-256 of the presented verifier does not equal the stored hash (constant-time compare), answer "not found" and write nothing.
 2. Write `c/<id>` with `onlyIfNew`, holding a random nonce. If the write reports that it changed nothing, another request claimed first: answer "not found".
 3. Read `c/<id>` back. If it does not hold this request's nonce, answer "not found".
-4. Check again that the id has not expired, and read `s/<id>` again. If either fails, answer "not found".
+4. Read `s/<id>` again. If it is gone, answer "not found".
 5. Delete `s/<id>`.
-6. Return the ciphertext read in step 4.
+6. Decide expiry, once, with the reveal function's clock, after every store call and with nothing awaited before the return. If the id has expired, answer "not found" and release nothing.
+7. Return the ciphertext read in step 4.
 
 The claim marker stays for a grace period after the id's own expiry (the README facts table gives it), then the sweep removes it. The grace period is far longer than a function may run.
 
 Step 1 comes first so that a request for an id that never existed, or with the wrong verifier, writes nothing. Otherwise the reveal endpoint would itself be a way to fill storage, or to burn a secret with its id alone.
 
-Why step 4 exists. The cross-vendor review found this interleaving, and it was reproduced deterministically against the real handlers before the fix: reader A passes the expiry check and reads the ciphertext a moment before expiry, then stalls. Reader B claims, deletes and gets the secret. The id expires and a sweep removes B's claim marker. A resumes, its create-only claim now succeeds, and it returned the ciphertext it had read: two 200s, both decrypting. A marker can only be created a second time after the sweep has removed the first, which is after expiry plus the grace period. So the expiry check in step 4 refuses that reader, however early it read. SC-21 and `test/handlers.test.js` run this interleaving, and a fixture without step 4 gives two 200s.
+Why steps 4 and 6 exist. The cross-vendor review found this interleaving, and it was reproduced deterministically against the real handlers before the fix: reader A passes the expiry check and reads the ciphertext a moment before expiry, then stalls. Reader B claims, deletes and gets the secret. The id expires and a sweep removes B's claim marker. A resumes, its create-only claim now succeeds, and it returned the ciphertext it had read: two 200s, both decrypting. A marker can only be created a second time after the sweep has removed the first, which is after expiry plus the grace period. So the expiry decision in step 6 refuses that reader, however early it read. SC-21 and `test/handlers.test.js` run this interleaving, and a fixture without the post-claim checks gives two 200s.
+
+Why step 6 comes last. In round 2 the expiry check sat before the second read. The cross-vendor re-review pointed out that a reader stalled inside that read until after the expiry still returned the secret. Reproduced before the fix: a decryptable 200 five seconds after expiry, to the one reader holding the claim. It was a release after expiry, not a second read. Moving the decision after the last store call closes it: "regression: a reveal stalled in the post-claim read past expiry gets 404" in `test/handlers.test.js`, with a fixture of the round-2 order as negative control.
 
 ### What each failure does
 
@@ -177,7 +180,7 @@ That probe is why step 3 exists. It is a second gate for the case where the host
 
 ### The race that remains
 
-If the hosted store's `onlyIfNew` is atomic, as documented, there is no race: one request creates the marker within its lifetime, and any request that creates it again does so after expiry and is refused by step 4. This relies on the function clock and the sweep clock agreeing to within the grace period.
+If the hosted store's `onlyIfNew` is atomic, as documented, there is no race: one request creates the marker within its lifetime, and any request that creates it again does so after expiry and is refused by step 6. This relies on the function clock and the sweep clock agreeing to within the grace period.
 
 If it is not, two requests can both win in this order: request B passes the store's existence check, request A writes its nonce and reads it back, and only then does B's write land and B read its own nonce back. Step 3 narrows the window to that interleaving. It does not close it.
 
