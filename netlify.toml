@@ -1,0 +1,12 @@
+# Netlify build settings. Security headers for static files are in
+# public/_headers. API responses set their own headers in src/server/http.js,
+# because Netlify does not apply custom headers to function responses.
+
+[build]
+  publish = "public"
+  # The deploy fails if a test or a security check fails.
+  command = "node demo.mjs"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
