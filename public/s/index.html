@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Burn Note: someone sent you a secret</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/css/app.css">
+    <script type="module" src="/js/main-reveal.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Burn Note</h1>
+        <p class="lede">Someone sent you a secret that can be opened once.</p>
+      </header>
+
+      <section id="reveal-prompt">
+        <p>When you press the button, the secret is shown here and deleted from the server. It cannot be opened a second time, so be ready to save it.</p>
+        <button id="reveal-button" type="button" disabled>Reveal secret</button>
+      </section>
+
+      <p id="reveal-status" class="status" role="alert"></p>
+
+      <section id="result" hidden>
+        <h2>The secret</h2>
+        <pre id="secret-output" tabindex="0"></pre>
+        <div class="row">
+          <button id="copy-button" type="button">Copy</button>
+        </div>
+        <p class="note">It has been deleted from the server. It stays on this page until you close the tab.</p>
+      </section>
+
+      <noscript><p class="status">This page needs JavaScript, because the secret is decrypted in your browser.</p></noscript>
+
+      <p class="note"><a href="/">Send a secret of your own</a></p>
+    </main>
+  </body>
+</html>

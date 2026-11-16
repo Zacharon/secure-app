@@ -1,0 +1,5 @@
+# Report a vulnerability privately through GitHub. No email address is used.
+Contact: https://github.com/Zacharon/secure-app/security/advisories/new
+Expires: 2027-11-01T00:00:00Z
+Preferred-Languages: en
+Policy: https://github.com/Zacharon/secure-app/blob/main/SECURITY.md

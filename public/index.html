@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Burn Note: send a secret that can be read once</title>
+    <meta name="description" content="Encrypts a short secret in your browser and gives you a link that works once.">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/css/app.css">
+    <script type="module" src="/js/main-create.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Burn Note</h1>
+        <p class="lede">Send a password or a key as a link that can be opened once.</p>
+      </header>
+
+      <form id="create-form" novalidate>
+        <label for="secret-input">Secret</label>
+        <textarea id="secret-input" rows="6" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea>
+        <p id="byte-counter" class="counter" aria-live="polite"></p>
+
+        <label for="ttl-select">Delete if unread after</label>
+        <select id="ttl-select">
+          <option value="3600">1 hour</option>
+          <option value="86400" selected>1 day</option>
+          <option value="604800">7 days</option>
+        </select>
+
+        <button id="create-button" type="submit" disabled>Encrypt and create link</button>
+        <p id="create-status" class="status" role="alert"></p>
+      </form>
+
+      <section id="result" hidden>
+        <h2>Your link</h2>
+        <input id="link-output" type="text" readonly aria-label="One-time link">
+        <div class="row">
+          <button id="copy-button" type="button">Copy link</button>
+          <button id="again-button" type="button" class="secondary">Create another</button>
+        </div>
+        <p id="expiry-note" class="note"></p>
+        <p class="note">This link is the only copy of the key. It works once. Anyone who has it can read the secret, so send it over a channel you trust.</p>
+      </section>
+
+      <noscript><p class="status">This page needs JavaScript, because the secret is encrypted in your browser before anything is sent.</p></noscript>
+
+      <section class="about">
+        <h2>How it works</h2>
+        <ol>
+          <li>Your browser makes a random key and encrypts the secret with AES-256-GCM.</li>
+          <li>Only the encrypted text is sent to the server. The key stays in the part of the link after <code>#</code>, which browsers do not send.</li>
+          <li>The first person to open the link and press Reveal gets the secret. The server then deletes its copy.</li>
+        </ol>
+        <p class="note">Limits: the server operator could change this page's code, and nothing here protects the device the secret is read on. See the project README.</p>
+      </section>
+    </main>
+  </body>
+</html>
