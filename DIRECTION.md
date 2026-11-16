@@ -122,7 +122,7 @@ Run from the repository root after `npm ci`. Observed results are from the build
 | The pages work in a real browser and the browser enforces the CSP | `npm run browser-check` | Edge 157, headless, against the local server: 10 of 10 PASS, including an injected inline script and a request to another origin both blocked |
 | The one-time read under simultaneous readers | `npm run probe:race` | See section 4, item 2. Timing-dependent |
 | The deploy script deploys nothing unless told to | `node scripts/deploy.mjs` | Prints the plan and "Result: plan only" |
-| A clone builds from nothing | Clone to a new folder, `npm ci --ignore-scripts`, `node demo.mjs` | Recorded in the final commit message of the build and in the builder's report |
+| A clone builds from nothing | Clone to a new folder, `npm ci --ignore-scripts`, `npm run lint`, `node demo.mjs`, `git diff --exit-code -- reports/` | Done once, from the commit before this row was filled in: install reported 0 vulnerabilities, lint clean, all tests and all checks PASS, report unchanged, working tree clean. The audit, secret scan and workflow lint also passed in the clone, each with its negative control. The clone was then deleted |
 
 Claims about a deployed site have no command that can be run today. They are listed under "Not verified" in the README with the `live-check` step that will test each.
 
