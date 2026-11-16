@@ -72,7 +72,7 @@ The logic, including the owner closing intake while a sweep is lifting the brake
 
 **3. Remove everything.** Delete the project in the Netlify UI. Whether that also deletes the site-wide Blobs store has not been checked. If it matters, empty the store first by listing it with `netlify blobs:list secrets` and deleting the keys.
 
-**Purging junk.** If storage has been filled with junk, intake stays closed until the junk expires, which can take as long as the longest lifetime offered (the README facts table gives it). To clear it sooner, delete stored secrets by expiry range. The ids carry their own expiry, so the key list is enough to choose:
+**Purging junk.** If storage has been filled with junk, intake stays closed until the junk has expired and a sweep has then run successfully. Expiry alone does not reopen it, and failed sweeps leave it closed for as long as they keep failing. Junk can be kept for up to the longest permitted unread lifetime (the README facts table gives it). To clear it sooner, delete stored secrets by expiry range. The ids carry their own expiry, so the key list is enough to choose:
 
 ```sh
 netlify blobs:list secrets --json > keys.json
@@ -98,7 +98,7 @@ The sweep counts unread secrets once an hour. When the count is at or over the t
 2. If secrets could be exposed, close intake (level 1) first.
 3. Reproduce it as a failing test, fix it, and let the fix ride through the same checks as any change.
 4. Deploy the fix.
-5. **Delete every earlier deploy that carries the flaw**, from the Deploys page. Netlify keeps every deploy reachable at its own permalink, and an earlier production deploy runs its old functions against the production store. Until it is deleted, the flaw is still live there. Confirm with `node scripts/live-check.mjs <url> --previous <permalink of the old deploy>`, which reports whether the old deploy's API still answers.
+5. **Delete every earlier deploy that carries the flaw**, from the Deploys page. Netlify keeps every deploy reachable at its own permalink, and an earlier production deploy runs its old functions against the production store. Until it is deleted, the flaw is still live there. Check with `node scripts/live-check.mjs <url> --previous <permalink of the old deploy>`: it reports FAIL if the old deploy's API still answers, and UNKNOWN otherwise, never a pass, so confirm the deletion by opening the permalink by hand ([deploy.md](deploy.md)).
 6. Run `node scripts/live-check.mjs <url>`, reopen intake.
 7. Stored secrets cannot be rotated or recovered by the operator. They expire by themselves, within the longest lifetime the create form offers.
 

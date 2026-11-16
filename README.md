@@ -100,7 +100,7 @@ Every number in this README is in this table. The table is written by `node scri
 | Fact | Value | Read from |
 |---|---|---|
 | Security checks passing | 22 of 22 | `reports/security-checks.json` |
-| Tests passing | 130 of 130 | `reports/security-checks.json` |
+| Tests passing | 133 of 133 | `reports/security-checks.json` |
 | Largest secret | 4096 bytes of UTF-8 text | `public/js/limits.js` |
 | Stored size of every secret | 4114 bytes, whatever its length | `public/js/limits.js` |
 | Lifetimes offered | 1 hour, 1 day, 7 days | `public/js/limits.js` |
@@ -113,7 +113,7 @@ Every number in this README is in this table. The table is written by `node scri
 | Hourly intake threshold (not a hard cap) | 5000 unread secrets, counted by the hourly sweep | `src/server/store.js` |
 | One client at the create limit reaches the threshold in | 8.3 hours | `src/server/store.js, netlify/functions/create.mjs` |
 | Addresses at the create limit that reach it within one hour | 9 | `src/server/store.js, netlify/functions/create.mjs` |
-| Longest that junk can keep intake closed, without a purge | 7 days | `public/js/limits.js` |
+| Longest permitted unread lifetime | 7 days | `public/js/limits.js` |
 | Claim marker kept after expiry | 60 minutes | `src/server/store.js` |
 | Redemption verifier | 256 bits, HKDF-SHA256 from the key; the server stores only its SHA-256 | `public/js/limits.js` |
 | Runtime dependencies | 1 (@netlify/blobs 11.1.9) | `package.json` |
@@ -172,10 +172,12 @@ Stated plainly, because a reader should not have to find them.
 - **Whoever controls the hosting account can serve altered JavaScript.** The page that encrypts is delivered by the same host that stores the ciphertext. A changed script could send the key along. This is true of every web page that encrypts in the browser, and it is why "zero-knowledge" is loose wording for this design. The account's two-factor setting matters more than anything in this repository.
 - **Nothing protects the sender's or the recipient's device.** Malware, a browser extension, a clipboard manager or someone looking at the screen sees the secret.
 - **Which clock decides expiry.** The id carries its expiry time. The reveal function decides whether that time has passed with its own clock (`Date.now()` in the deployed function), once, after its last store call and just before it returns the ciphertext. The hourly sweep uses its own clock and keeps claim markers for a grace period after expiry (see the facts table), which also covers drift between the two.
+- **A failed delete does not stop the read.** If deleting the ciphertext fails after a reader has won the claim, that reader still gets the secret, and the claim stops any second winner. The ciphertext stays stored until the sweep deletes it after expiry, and a `delete_failed` event is logged. This is deliberate: refusing the winner would lose the secret without making it any safer.
+- **A previewer that redeems the link consumes it.** Loading the reveal page requests nothing, so passive fetches by link scanners and chat previews are safe. A tool that has the full link and performs the redemption, by pressing Reveal or by deriving the verifier and sending the POST itself, uses the secret up like any recipient.
 - **A secret can be lost unread.** If the response is lost after the server has claimed the secret, it is gone. The design prefers losing a secret to showing it twice.
 - **The one-time guarantee under simultaneous readers depends on the hosted store.** It rests on a create-only write that Netlify documents as atomic. The local emulator's is not, and the hosted one has not been tested. See "The one-time read" in the threat model.
 - **A ciphertext is not bound to its id or lifetime.** The encryption's additional data names only the format. Anyone holding a ciphertext, the server included, could store it again under a new id and lifetime, and it would still decrypt with the original key. It would still need the original verifier hash to be read.
-- **The intake threshold is an hourly check, not a cap.** The sweep counts stored secrets once an hour and closes intake when the count is at or over the threshold. Between sweeps, storage can overshoot it. If the sweep fails, intake stays as the last sweep left it. Expired secrets stay stored until a sweep deletes them. A single patient client, staying under the per-IP rate limit, can fill it on its own. The facts table gives how long that takes, and how long junk can keep intake closed if the owner does not purge it.
+- **The intake threshold is an hourly check, not a cap.** The sweep counts stored secrets once an hour and closes intake when the count is at or over the threshold. Between sweeps, storage can overshoot it. If the sweep fails, intake stays as the last sweep left it. Expired secrets stay stored until a sweep deletes them. A single patient client, staying under the per-IP rate limit, can fill it on its own. The facts table gives how long that takes and the longest permitted unread lifetime. Expiry alone does not reopen intake: the next successful sweep after the junk has expired does, and while sweeps keep failing it stays closed, for as long as that lasts. A purge (docs/operations.md) clears junk sooner.
 - **The rate limit is per IP and per domain.** Many addresses, each under the limit, fill the threshold faster. Every deploy is also reachable at its own permalink domain, which gets its own budget. Old deploys should be deleted (see [docs/operations.md](docs/operations.md)).
 - **An earlier production deploy keeps running its own code.** Netlify keeps every deploy reachable at a permalink, and an earlier production deploy still uses the production store. After a security fix, the earlier deploy stays exploitable until it is deleted.
 - **The free hosting tier has a usage ceiling.** A flood can make the site unavailable. It cannot expose a secret.
@@ -197,7 +199,7 @@ Nothing here has been deployed, so these have not been observed. `node scripts/l
 | Exactly one winner among simultaneous readers on the hosted store | Asserted on the in-memory store only | `live-check`: "simultaneous readers" |
 | Strong-consistency reads inside a deployed function | The local Blobs server has one copy of the data | `live-check`: "create" and "second read fails" |
 | That drafts and previews really get a non-production deploy context | The context is supplied by Netlify. Locally there is none, so the stand-in uses the non-production store | A draft deploy, then `netlify blobs:list secrets` showing nothing from it |
-| That deleting an earlier deploy stops its functions | Needs real deploys | `live-check --previous <permalink>` after deleting it |
+| That deleting an earlier deploy stops its functions | Needs real deploys. `live-check --previous` can show an old deploy is still live, but never that it is gone, because the platform's answer for a deleted deploy has not been seen | Opening the permalink by hand after deleting it |
 | Routing of the functions, and what a GET to an API path returns | Netlify's router is emulated locally by a small script | `live-check`: "GET does not consume" |
 | The hourly sweep running on schedule | Scheduled functions run only on a published deploy | The function log |
 | The kill-switch and purge commands writing to the store the functions read | They use the Netlify CLI against a real project | Step 6 in [docs/deploy.md](docs/deploy.md) |

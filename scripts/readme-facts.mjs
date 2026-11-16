@@ -63,7 +63,7 @@ export async function collectFacts() {
       `${Math.ceil(SWEEP_DEFAULTS.intakeThreshold / (create.rateLimit.windowLimit * (3600 / create.rateLimit.windowSize)))}`,
       "src/server/store.js, netlify/functions/create.mjs",
     ],
-    ["Longest that junk can keep intake closed, without a purge", lifetime(LIMITS.maxTtlSeconds), "public/js/limits.js"],
+    ["Longest permitted unread lifetime", lifetime(LIMITS.maxTtlSeconds), "public/js/limits.js"],
     ["Claim marker kept after expiry", `${CLAIM_GRACE_SECONDS / 60} minutes`, "src/server/store.js"],
     ["Redemption verifier", `${LIMITS.verifierBytes * 8} bits, HKDF-SHA256 from the key; the server stores only its SHA-256`, "public/js/limits.js"],
     ["Runtime dependencies", `${runtime.length} (${runtime.map(([name, version]) => `${name} ${version}`).join(", ")})`, "package.json"],

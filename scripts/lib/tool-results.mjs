@@ -99,7 +99,66 @@ export function interpretActionlint(result) {
   return error(`actionlint exit status ${result.status} does not agree with its list of ${count} error(s)`);
 }
 
-const SEVERITIES = ["info", "low", "moderate", "high", "critical", "total"];
+const SEVERITY_LEVELS = ["info", "low", "moderate", "high", "critical"];
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Why an `npm audit --json` report cannot be trusted, or [] if it can. The
+ * supported shape is npm's report version 2: a `vulnerabilities` object with
+ * one record per vulnerable package, each with a severity, and
+ * `metadata.vulnerabilities` counting those records by severity. Every count
+ * must be a non-negative safe integer, `total` must be their sum, and the
+ * records must agree with the counts, level by level.
+ */
+export function auditReportProblems(report) {
+  if (!isPlainObject(report)) {
+    return ["the output is not a JSON object"];
+  }
+  if (report.error) {
+    return ["npm reported an error"];
+  }
+  const problems = [];
+  if (report.auditReportVersion !== 2) {
+    problems.push(`unsupported auditReportVersion: ${JSON.stringify(report.auditReportVersion)}`);
+  }
+  const counts = report.metadata?.vulnerabilities;
+  if (!isPlainObject(counts)) {
+    problems.push("no metadata.vulnerabilities counts");
+  } else {
+    for (const name of [...SEVERITY_LEVELS, "total"]) {
+      if (!isCount(counts[name])) {
+        problems.push(`count ${name} is not a non-negative integer: ${JSON.stringify(counts[name])}`);
+      }
+    }
+  }
+  if (!isPlainObject(report.vulnerabilities)) {
+    problems.push("no vulnerabilities records");
+  }
+  if (problems.length > 0) {
+    return problems;
+  }
+  const sum = SEVERITY_LEVELS.reduce((total, name) => total + counts[name], 0);
+  if (counts.total !== sum) {
+    problems.push(`total ${counts.total} is not the sum of the levels, ${sum}`);
+  }
+  const records = Object.values(report.vulnerabilities);
+  for (const record of records) {
+    if (!isPlainObject(record) || !SEVERITY_LEVELS.includes(record.severity)) {
+      problems.push(`a vulnerability record has no valid severity: ${JSON.stringify(record?.severity)}`);
+    }
+  }
+  if (records.length !== counts.total) {
+    problems.push(`${records.length} vulnerability records but a total of ${counts.total}`);
+  }
+  for (const name of SEVERITY_LEVELS) {
+    const listed = records.filter((record) => record?.severity === name).length;
+    if (listed !== counts[name]) {
+      problems.push(`${listed} ${name} records but a ${name} count of ${counts[name]}`);
+    }
+  }
+  return problems;
+}
 
 /**
  * `npm audit --json --audit-level=info`. Exit 0 means no advisory at all,
@@ -112,11 +171,12 @@ export function interpretNpmAudit(result) {
     return error(problem);
   }
   const report = parseJson(result.stdout);
-  const counts = report.value?.metadata?.vulnerabilities;
-  if (!report.ok || report.value?.error || !counts || SEVERITIES.some((name) => !Number.isInteger(counts[name]))) {
-    const reason = report.value?.error?.summary ?? report.value?.error?.code ?? tail(result);
-    return error(`npm audit did not return a report (status ${result.status}): ${reason}`);
+  const problems = auditReportProblems(report.ok ? report.value : undefined);
+  if (problems.length > 0) {
+    const reason = report.value?.error?.summary ?? report.value?.error?.code ?? problems.join("; ");
+    return error(`npm audit did not return a valid report (status ${result.status}): ${reason}`);
   }
+  const counts = report.value.metadata.vulnerabilities;
   const blocking = counts.high + counts.critical;
   if (result.status === 0 && counts.total === 0) {
     return { state: "clean", count: 0, counts, blocking, detail: "no advisories" };

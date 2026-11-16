@@ -58,7 +58,7 @@ netlify deploy --prod --message "commit <short sha>"
 
 Note: the hourly sweep is a scheduled function. Netlify runs those only on the published production deploy, not on drafts.
 
-Note: every deploy stays reachable at its own permalink, and an earlier production deploy keeps running its own functions against the production store. After each production deploy, delete the earlier ones you do not need, and always the ones a security fix replaced. `live-check --previous <permalink>` reports whether an earlier deploy's API still answers. See "If a vulnerability is reported" in [operations.md](operations.md).
+Note: every deploy stays reachable at its own permalink, and an earlier production deploy keeps running its own functions against the production store. After each production deploy, delete the earlier ones you do not need, and always the ones a security fix replaced. `live-check --previous <permalink>` reports whether an earlier deploy's API still answers. It can say "still answers" (FAIL) or UNKNOWN, and never "gone": proving a deploy was deleted needs a positive sign of Netlify's own answer for a deleted deploy, such as a specific header or content type, and none has been observed because nothing has been deployed. A plain 404 is the expected answer, but a truncated body or another server could give one too. After deleting a deploy, open its permalink by hand and confirm Netlify's not-found page. Once that answer has been seen, `classifyPreviousDeploy` in `scripts/live-check.mjs` can be taught to recognise it. See "If a vulnerability is reported" in [operations.md](operations.md).
 
 ## After the first production deploy
 

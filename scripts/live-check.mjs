@@ -177,13 +177,13 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
       return;
     }
     const answer = await post(new URL(previousUrl), "/api/secrets/reveal", { id: unknownId(), verifier: strayVerifier() });
-    const verdict = classifyPreviousDeploy(answer.status, await answer.text());
-    const detail = {
-      live: `the earlier deploy's API still answers (status ${answer.status}). Delete or lock that deploy: docs/operations.md`,
-      gone: `the earlier deploy's API does not answer (status ${answer.status}, not an API response)`,
-      unknown: `cannot tell (status ${answer.status}): rate limited, a server error, or a response that is neither the API nor a plain not-found. Try again later`,
-    }[verdict];
-    checks.push({ name: "previous deploy", pass: verdict === "gone", skipped: false, state: verdict, detail });
+    const { verdict, reason } = classifyPreviousDeploy(answer.status, await answer.text());
+    const detail =
+      verdict === "live"
+        ? `the earlier deploy's API still answers (status ${answer.status}). Delete or lock that deploy: docs/operations.md`
+        : `cannot tell (status ${answer.status}): ${reason}`;
+    // "Gone" is never reported: see classifyPreviousDeploy. UNKNOWN is not a pass.
+    checks.push({ name: "previous deploy", pass: false, skipped: false, state: verdict, detail });
   });
 
   return { target: base.origin, pass: checks.every((check) => check.pass), checks };
@@ -192,35 +192,47 @@ export async function runLiveCheck(baseUrl, { readers = 8, probeRateLimit = fals
 /**
  * What an earlier deploy's answer to a reveal request means.
  *
- *   "live"     its function answered: the body is JSON from this API (an
- *              error code from src/server/http.js with the status that code
- *              always has, or a 200 carrying a ciphertext)
- *   "gone"     a 404 whose body is not JSON: nothing runs at that path
- *   "unknown"  anything else, including every 429 and 5xx, because a rate
- *              limiter or a failing platform says nothing about the function
+ *   "live"     its function answered: the body parses (JSON.parse) as this
+ *              API's JSON, either an error code from src/server/http.js with
+ *              the status that code always has, or a 200 carrying a ciphertext
+ *   "unknown"  everything else, with a reason
  *
- * The body is parsed with JSON.parse, never matched as text.
+ * There is no "gone". Proving a deploy was deleted needs a positive sign of
+ * the platform's own not-found answer for a deleted deploy, such as a
+ * specific header or content type, and none has been observed because
+ * nothing has been deployed. A non-JSON 404 is what a deleted deploy is
+ * expected to return, but a truncated body, a proxy or another site could
+ * return one too, so it stays UNKNOWN until the real answer has been seen
+ * and this function updated to recognise it (docs/deploy.md).
+ *
+ * @returns {{verdict: "live" | "unknown", reason: string}}
  */
 export function classifyPreviousDeploy(status, bodyText) {
-  if (status === 429 || status >= 500) {
-    return "unknown";
+  const unknown = (reason) => ({ verdict: "unknown", reason });
+  if (status === 429) {
+    return unknown("rate limited; try again later");
+  }
+  if (status >= 500) {
+    return unknown("a server error says nothing about the function; try again later");
   }
   let body;
   try {
     body = JSON.parse(bodyText);
   } catch {
-    return status === 404 ? "gone" : "unknown";
+    return status === 404
+      ? unknown("a 404 that is not this API's JSON. A deleted deploy is expected to answer like this, but that has not been observed, so it is not proof. Check the permalink by hand (docs/deploy.md)")
+      : unknown("the body is not JSON and not a recognised answer");
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    return "unknown";
+    return unknown("JSON that is not this API's response shape");
   }
   if (typeof body.error === "string" && Object.hasOwn(ERRORS, body.error) && ERRORS[body.error] === status) {
-    return "live";
+    return { verdict: "live", reason: `the API's own "${body.error}" error` };
   }
   if (status === 200 && typeof body.ciphertext === "string") {
-    return "live";
+    return { verdict: "live", reason: "the API returned a ciphertext" };
   }
-  return "unknown";
+  return unknown("JSON that is not this API's response shape");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

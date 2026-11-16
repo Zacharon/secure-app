@@ -19,8 +19,20 @@ import {
 const out = (status, stdout = "", extra = {}) => ({ status, stdout, stderr: "", signal: null, error: null, missing: false, ...extra });
 const finding = JSON.stringify([{ RuleID: "generic-api-key", File: "x.env" }]);
 const lintError = JSON.stringify([{ message: "runs-on is missing", filepath: "a.yml", line: 3 }]);
-const counts = (total, critical = 0) =>
-  JSON.stringify({ metadata: { vulnerabilities: { info: 0, low: total - critical, moderate: 0, high: 0, critical, total } } });
+// An npm audit report of the supported shape (auditReportVersion 2), with one
+// record per vulnerable package and counts that agree with the records.
+function auditReport(total, critical = 0) {
+  const vulnerabilities = {};
+  for (let index = 0; index < total; index += 1) {
+    vulnerabilities[`package-${index}`] = { name: `package-${index}`, severity: index < critical ? "critical" : "low" };
+  }
+  return {
+    auditReportVersion: 2,
+    vulnerabilities,
+    metadata: { vulnerabilities: { info: 0, low: total - critical, moderate: 0, high: 0, critical, total } },
+  };
+}
+const counts = (total, critical = 0) => JSON.stringify(auditReport(total, critical));
 
 test("gitleaks: only exit 0 with [] is clean, only exit 42 with findings is findings", () => {
   assert.equal(interpretGitleaks(out(0, "[]")).state, "clean");
@@ -66,6 +78,42 @@ test("npm audit: exit status and counts must agree, and an error report is an er
   ]) {
     assert.equal(interpretNpmAudit(result).state, "error", JSON.stringify(result));
   }
+});
+
+test("regression: npm audit is clean only with a complete report whose records agree with its counts", () => {
+  const clean = auditReport(0);
+  assert.equal(interpretNpmAudit(out(0, JSON.stringify(clean))).state, "clean");
+  const variants = {
+    "records missing": (report) => delete report.vulnerabilities,
+    "records not an object": (report) => (report.vulnerabilities = []),
+    "records present while every count is zero": (report) => (report.vulnerabilities = { leftpad: { severity: "high" } }),
+    "negative count": (report) => Object.assign(report.metadata.vulnerabilities, { low: -1, info: 1 }),
+    "fractional count": (report) => (report.metadata.vulnerabilities.low = 0.5),
+    "count as text": (report) => (report.metadata.vulnerabilities.high = "0"),
+    "unsafe integer count": (report) => (report.metadata.vulnerabilities.total = Number.MAX_SAFE_INTEGER + 1),
+    "total not the sum": (report) => (report.metadata.vulnerabilities.total = 1),
+    "unsupported report version": (report) => (report.auditReportVersion = 1),
+    "report version missing": (report) => delete report.auditReportVersion,
+    "counts missing": (report) => delete report.metadata,
+  };
+  for (const [name, change] of Object.entries(variants)) {
+    const report = structuredClone(clean);
+    change(report);
+    assert.equal(interpretNpmAudit(out(0, JSON.stringify(report))).state, "error", name);
+  }
+});
+
+test("regression: npm audit findings must agree with their records too", () => {
+  assert.equal(interpretNpmAudit(out(1, counts(2, 1))).state, "findings");
+  const wrongLevel = auditReport(2, 1);
+  wrongLevel.vulnerabilities["package-1"].severity = "critical";
+  assert.equal(interpretNpmAudit(out(1, JSON.stringify(wrongLevel))).state, "error", "records say 2 critical, counts say 1");
+  const missingRecord = auditReport(2, 1);
+  delete missingRecord.vulnerabilities["package-1"];
+  assert.equal(interpretNpmAudit(out(1, JSON.stringify(missingRecord))).state, "error", "one record for a total of 2");
+  const badSeverity = auditReport(1, 0);
+  badSeverity.vulnerabilities["package-0"].severity = "severe";
+  assert.equal(interpretNpmAudit(out(1, JSON.stringify(badSeverity))).state, "error");
 });
 
 // A runner that answers like the real tools, except that the scan of the real

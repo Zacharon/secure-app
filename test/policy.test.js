@@ -195,23 +195,39 @@ test("README status markers: the committed README is consistent", async () => {
   assert.deepEqual(checkReadmeStatus(await read("README.md")), []);
 });
 
-test("README status markers: the owner's post-deploy edit passes and a half-done one fails", async () => {
-  const readme = await read("README.md");
+// The transition cases start from a fixed synthetic README, not the real one,
+// so they keep testing the same edits after the owner has deployed.
+const SYNTHETIC_README = [
+  "# Example",
+  "",
+  "<!-- deployment-status: not-deployed -->",
+  "<!-- ci-status: not-run -->",
+  "",
+  "| | |",
+  "|---|---|",
+  "| Live URL | **Not deployed yet.** Deploying is the owner's decision |",
+  "| CI | The workflow is **not yet run on GitHub** |",
+  "",
+].join("\n");
+
+test("README status markers: the owner's post-deploy edit passes and a half-done one fails", () => {
+  const readme = SYNTHETIC_README;
+  assert.deepEqual(checkReadmeStatus(readme), [], "the starting point is consistent");
   const url = "https://burn-note-demo.netlify.app";
-  const deployed = readme
-    .replace("<!-- deployment-status: not-deployed -->", `<!-- deployment-status: deployed ${url} -->`)
-    .replace(/\*\*Not deployed yet\.\*\*[^|]*/, `${url} `);
-  assert.deepEqual(checkReadmeStatus(deployed), []);
-  const markerOnly = readme.replace("<!-- deployment-status: not-deployed -->", `<!-- deployment-status: deployed ${url} -->`);
-  assert.ok(checkReadmeStatus(markerOnly).length >= 1, "marker changed but the README still says not deployed");
-  const urlOnly = readme.replace("Not deployed yet", `Live at ${url}`);
-  assert.ok(checkReadmeStatus(urlOnly).length >= 1, "URL added but the marker still says not deployed");
-  const ciRun = readme.replace("<!-- ci-status: not-run -->", "<!-- ci-status: run -->").split("not yet run on GitHub").join("run on GitHub");
-  assert.deepEqual(checkReadmeStatus(ciRun), []);
-  assert.ok(checkReadmeStatus(readme.replace("<!-- ci-status: not-run -->", "<!-- ci-status: run -->")).length >= 1);
-  assert.ok(checkReadmeStatus(`${readme}
-![ci](https://img.shields.io/badge/ci-passing-green)
-`).includes("the README shows a badge"));
+  const marker = (text) => text.replace("<!-- deployment-status: not-deployed -->", `<!-- deployment-status: deployed ${url} -->`);
+  const row = (text) => text.replace(/\*\*Not deployed yet\.\*\*[^|]*/, `${url} `);
+  assert.deepEqual(checkReadmeStatus(row(marker(readme))), [], "the full edit passes");
+  assert.ok(checkReadmeStatus(marker(readme)).length >= 1, "marker changed but the text still says not deployed");
+  assert.ok(checkReadmeStatus(row(readme)).length >= 1, "URL added but the marker still says not deployed");
+  assert.ok(checkReadmeStatus(row(marker(readme)).replace(url + " ", "somewhere ")).length >= 1, "marker URL missing from the text");
+
+  const ciMarker = (text) => text.replace("<!-- ci-status: not-run -->", "<!-- ci-status: run -->");
+  const ciText = (text) => text.split("not yet run on GitHub").join("run on GitHub");
+  assert.deepEqual(checkReadmeStatus(ciText(ciMarker(readme))), [], "the full CI edit passes");
+  assert.ok(checkReadmeStatus(ciMarker(readme)).length >= 1, "CI marker changed but the text still says not run");
+  assert.ok(checkReadmeStatus(ciText(readme)).length >= 1, "text changed but the CI marker still says not run");
+  assert.ok(checkReadmeStatus(`${readme}![ci](https://img.shields.io/badge/ci-passing-green)\n`).includes("the README shows a badge"));
+  assert.ok(checkReadmeStatus(readme.replace("<!-- deployment-status: not-deployed -->", "")).includes("no deployment-status marker"));
 });
 
 test("the committed ruleset requires exactly the workflow's job, by the name Actions reports", async () => {
