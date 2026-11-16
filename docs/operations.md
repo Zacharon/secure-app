@@ -39,9 +39,9 @@ No monitoring is set up. This is what would be worth watching, and the signal fo
 | Signal | Source | It may mean |
 |---|---|---|
 | `sweep_done.stored` climbing run after run | Function log | Someone is filling storage (T15) |
-| `sweep_done.intake` is `full` | Function log | The storage cap closed intake |
+| `sweep_done.intake` is `full` | Function log | The hourly intake threshold closed intake |
 | `sweep_done.skipped` above zero for several runs | Function log | The sweep cannot keep up with expired data |
-| Many `request_refused` with `not_found` on `reveal` | Function log | Id guessing (T20), or a broken client |
+| Many `request_refused` with `not_found` on `reveal` | Function log | Id guessing (T20), wrong verifiers from mistyped links, or a broken client |
 | Many `request_refused` with `invalid_request` or `payload_too_large` | Function log | Probing of the create endpoint (T16) |
 | Any `request_failed`, `delete_failed` or `sweep_failed` | Function log | A bug or a store outage |
 | 429 responses | Netlify observability | The rate limit is working, or a real user is hitting it |
@@ -54,33 +54,53 @@ On the free plan there is no log drain, so this is a manual look at the dashboar
 
 Three levels, mildest first. All **not yet exercised**.
 
-**1. Stop new secrets, keep existing ones readable.** Set the intake flag with the Netlify CLI from the linked project folder:
+**1. Stop new secrets, keep existing ones readable.** Set the owner's switch with the Netlify CLI from the linked project folder:
 
 ```sh
-netlify blobs:set secrets meta/intake closed
+netlify blobs:set secrets meta/closed yes
 ```
 
-The create function reads this flag on every request and answers 503 while it says `closed`. The reveal function ignores it, so people holding links can still read them. The sweep never clears a `closed` flag. To reopen:
+The create function reads this key on every request and answers 503 while it holds any value. The reveal function ignores it, so people holding links can still read them. The switch has its own key, `meta/closed`. The hourly sweep reads and writes only its own key, `meta/brake`, so it cannot undo the owner's switch, even when the two happen at the same moment. To reopen:
 
 ```sh
-netlify blobs:delete secrets meta/intake
+netlify blobs:delete secrets meta/closed
 ```
 
-The logic is covered by SC-16 and `test/handlers.test.js` against the in-memory store. That the CLI writes to the same store the functions read has not been confirmed.
+The logic, including the owner closing intake while a sweep is lifting the brake, is covered by SC-16 and `test/handlers.test.js` against the in-memory store. That the CLI writes to the same store the functions read has not been confirmed.
 
-**2. Stop serving the application.** Publish an earlier deploy from the Deploys page in the Netlify UI, or deploy a build with the functions removed. Both leave stored ciphertexts in place until they expire.
+**2. Stop serving the application.** Deploy a build with the functions removed, or publish an earlier deploy from the Deploys page in the Netlify UI if it does not carry the flaw. Both leave stored ciphertexts in place until they expire. Earlier deploys stay reachable at their permalinks, with their functions, until they are deleted.
 
 **3. Remove everything.** Delete the project in the Netlify UI. Whether that also deletes the site-wide Blobs store has not been checked. If it matters, empty the store first by listing it with `netlify blobs:list secrets` and deleting the keys.
 
-The storage cap is the automatic version of level 1: when the hourly sweep counts more unread secrets than the cap in `src/server/store.js`, it sets the flag to `full` and clears it again once the count drops.
+**Purging junk.** If storage has been filled with junk, intake stays closed until the junk expires, which can take as long as the longest lifetime offered (the README facts table gives it). To clear it sooner, delete stored secrets by expiry range. The ids carry their own expiry, so the key list is enough to choose:
+
+```sh
+netlify blobs:list secrets --json > keys.json
+node scripts/purge.mjs --list keys.json --expires-after <ISO date>
+node scripts/purge.mjs --list keys.json --expires-after <ISO date> --confirm
+```
+
+The first run prints the plan and deletes nothing. A purge also deletes real users' unread secrets in the range, so pick the range from when the abuse began, for example the 7-day lifetime created after a given hour. Claim markers are never deleted, so a secret already read stays read. The selection is tested (`test/handlers.test.js`); the CLI calls are **not yet exercised**, and the JSON shape of `blobs:list --json` has not been seen, so check the plan before confirming.
+
+## The automatic intake threshold, and what it does not do
+
+The sweep counts unread secrets once an hour. When the count is at or over the threshold in `src/server/store.js`, it sets `meta/brake` and the create function answers 503. When the count drops below, it deletes `meta/brake`. That makes it an hourly intake threshold, not a bound on storage:
+
+- Between two sweeps nothing stops new secrets, so storage overshoots the threshold by up to an hour of creates.
+- If a sweep fails, `meta/brake` stays as the previous sweep left it, set or not.
+- Expired secrets stay stored until a sweep deletes them, and one sweep deletes at most a fixed number per run.
+- One patient client staying under the per-IP rate limit fills it on its own, and a handful of addresses fill it within an hour. The README facts table has both figures, computed from the code.
+- Every deploy permalink is a separate domain for the rate limit, which aggregates by IP and domain on the free plan. That multiplies what one client can send.
 
 ## If a vulnerability is reported
 
 1. Reports arrive through GitHub private vulnerability reporting ([SECURITY.md](../SECURITY.md)).
 2. If secrets could be exposed, close intake (level 1) first.
 3. Reproduce it as a failing test, fix it, and let the fix ride through the same checks as any change.
-4. Deploy, run `node scripts/live-check.mjs <url>`, reopen intake.
-5. Stored secrets cannot be rotated or recovered by the operator. They expire by themselves, within the longest lifetime the create form offers.
+4. Deploy the fix.
+5. **Delete every earlier deploy that carries the flaw**, from the Deploys page. Netlify keeps every deploy reachable at its own permalink, and an earlier production deploy runs its old functions against the production store. Until it is deleted, the flaw is still live there. Confirm with `node scripts/live-check.mjs <url> --previous <permalink of the old deploy>`, which reports whether the old deploy's API still answers.
+6. Run `node scripts/live-check.mjs <url>`, reopen intake.
+7. Stored secrets cannot be rotated or recovered by the operator. They expire by themselves, within the longest lifetime the create form offers.
 
 ## Routine upkeep
 

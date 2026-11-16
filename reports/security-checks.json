@@ -1,12 +1,12 @@
 {
   "generatedBy": "node demo.mjs",
   "summary": {
-    "total": 20,
-    "passed": 20
+    "total": 22,
+    "passed": 22
   },
   "tests": {
-    "total": 92,
-    "passed": 92,
+    "total": 120,
+    "passed": 120,
     "failed": 0,
     "skipped": 0
   },
@@ -189,7 +189,7 @@
       ],
       "blocked": {
         "pass": true,
-        "detail": "Across a create and a reveal driven through the real pages, the key and the plaintext appeared in 0 requests, 0 log lines and 0 store keys. Fields sent: ciphertext+iv+ttl+v | id. A 1-byte and a 4096-byte secret produce ciphertexts of the same length, 5486 characters."
+        "detail": "Across a create and a reveal driven through the real pages, the key and the plaintext appeared in 0 requests, 0 log lines and 0 store keys. Fields sent: ciphertext+iv+ttl+v+verifierHash | id+verifier. A 1-byte and a 4096-byte secret produce ciphertexts of the same length, 5486 characters."
       },
       "control": {
         "pass": true,
@@ -269,7 +269,7 @@
       },
       "control": {
         "pass": true,
-        "detail": "The fixture page (inline script, CDN script, inline style, onload) was rejected with 6 violations."
+        "detail": "The fixture page (inline script, CDN script, inline style, onload) and a script naming another origin were rejected with 7 violations."
       },
       "pass": true
     },
@@ -303,7 +303,7 @@
       ],
       "blocked": {
         "pass": true,
-        "detail": "4 log lines from a create, two reveals and a refused request contained 0 of: ciphertext, IV, full id, id random part, client address, user agent. The logger dropped fields that are not on its list."
+        "detail": "4 log lines from a create, two reveals and a refused request contained 0 of: ciphertext, IV, verifier, verifier hash, full id, id random part, client address, user agent. The logger dropped fields that are not on its list."
       },
       "control": {
         "pass": true,
@@ -314,34 +314,36 @@
     {
       "id": "SC-16",
       "phase": "Operations",
-      "title": "Intake can be closed, by the owner or by a storage cap",
+      "title": "Intake can be closed, by the owner or by the hourly threshold",
       "evidence": [
         "src/server/store.js",
         "src/server/handlers.js",
-        "docs/operations.md"
+        "docs/operations.md",
+        "test/handlers.test.js"
       ],
       "blocked": {
         "pass": true,
-        "detail": "With the kill switch set, a create returned 503 and the sweep left the switch alone. With the cap set to 2 and 2 secrets stored, the sweep closed intake and the next create returned 503."
+        "detail": "With the owner's switch set, a create returned 503 and the sweep left the switch alone. With the owner closing intake while a sweep was lifting the brake, intake ended \"closed\". With the threshold set to 2 and 2 secrets stored, the sweep closed intake and the next create returned 503."
       },
       "control": {
         "pass": true,
-        "detail": "A secret stored earlier could still be read (200) while intake was closed. Once the stored secrets expired, the sweep reopened intake and a create returned 201."
+        "detail": "A secret stored earlier could still be read (200) while intake was closed. Once the stored secrets expired, the sweep lifted its brake and a create returned 201."
       },
       "pass": true
     },
     {
       "id": "SC-17",
       "phase": "Implementation",
-      "title": "API functions are POST-only and rate limited per IP",
+      "title": "API functions are POST-only, rate limited per IP, and keep previews off the production store",
       "evidence": [
         "netlify/functions/create.mjs",
         "netlify/functions/reveal.mjs",
-        "netlify/functions/sweep.mjs"
+        "netlify/functions/sweep.mjs",
+        "src/server/store.js"
       ],
       "blocked": {
         "pass": true,
-        "detail": "Config read from the function files: create is POST /api/secrets, 10 per 60 s per IP; reveal is POST /api/secrets/reveal, 30 per 60 s per IP; sweep has a schedule and no URL. The limit itself is enforced by Netlify and is not exercised here."
+        "detail": "Config read from the function files: create is POST /api/secrets, 10 per 60 s per IP; reveal is POST /api/secrets/reveal, 30 per 60 s per IP; sweep has a schedule and no URL. All three choose their store by deploy context, and of 6 contexts tried only \"production\" maps to the production store. The limit and the context are supplied by Netlify and are not exercised here."
       },
       "control": {
         "pass": true,
@@ -352,19 +354,21 @@
     {
       "id": "SC-18",
       "phase": "Verification",
-      "title": "CI actions are pinned and the token is read-only",
+      "title": "CI actions are pinned, the token is read-only, and a ruleset requires the job",
       "evidence": [
         ".github/workflows/ci.yml",
+        ".github/rulesets/main.json",
         "scripts/lib/policy.mjs",
-        "test/fixtures/bad-workflow/unpinned.yml"
+        "test/fixtures/bad-workflow/unpinned.yml",
+        "test/fixtures/bad-ruleset/main.json"
       ],
       "blocked": {
         "pass": true,
-        "detail": "1 workflow (ci.yml): top-level permissions are contents: read, and all 2 action references are pinned to a 40-character commit SHA."
+        "detail": "1 workflow (ci.yml): top-level permissions are contents: read, and all 2 action references are pinned to a 40-character commit SHA. The committed ruleset requires the check \"verify\", which is the workflow's job, plus pull requests and no force push or deletion. The ruleset is a file only: it has not been applied to any repository."
       },
       "control": {
         "pass": true,
-        "detail": "The fixture workflow (tag pin, write-all, pull_request_target) was rejected with 3 violations."
+        "detail": "The fixture workflow (tag pin, write-all, pull_request_target) was rejected with 3 violations, and a fixture ruleset requiring a check no job reports, with a bypass, with 7."
       },
       "pass": true
     },
@@ -401,6 +405,45 @@
       "control": {
         "pass": true,
         "detail": "Both failures were still logged, by error class only (2 lines), so they are not silent."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-21",
+      "phase": "Design",
+      "title": "A reader paused past expiry cannot win a second time",
+      "evidence": [
+        "src/server/store.js",
+        "test/fixtures/broken-stores.js",
+        "test/handlers.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Reader B got 200. Reader A, resumed after the expiry and a sweep that deleted 1 entries, got 404: the claim succeeds but the expiry is checked again before anything is returned."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The same interleaving against a fixture store without that second check returned 200 and 200: two readers got the secret."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-22",
+      "phase": "Design",
+      "title": "Knowing the id alone cannot burn a secret",
+      "evidence": [
+        "public/js/crypto.js",
+        "src/server/handlers.js",
+        "src/server/validate.js",
+        "test/fixtures/broken-stores.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "A reveal with the id alone returned 400, with a wrong verifier 404, and with the encryption key in place of the verifier 404. The secret was still stored and unclaimed afterwards."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The verifier derived from the link's key returned 200. Against a fixture store that skips the check, a wrong verifier got 200 and the real recipient then got 404."
       },
       "pass": true
     }

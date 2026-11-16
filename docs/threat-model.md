@@ -1,6 +1,6 @@
 # Threat model
 
-Method: STRIDE over a data-flow diagram. Scope: the Burn Note application in this repository and the way it is meant to be hosted on Netlify. Written before the first deploy, so it describes the intended deployment, not an observed one.
+Method: STRIDE over a data-flow diagram. Scope: the Burn Note application in this repository and the way it is meant to be hosted on Netlify. Written before the first deploy, so it describes the intended deployment, not an observed one. Revised after an independent review from another AI vendor and a separate threat-model pass, both logged in [DIRECTION.md](../DIRECTION.md), section 4.
 
 Every mitigation below names the file that implements it and, where one exists, the check in [reports/security-checks.md](../reports/security-checks.md) that tries to disprove it. A threat with no mitigation is marked **Accepted** with the reason.
 
@@ -22,7 +22,8 @@ Every mitigation below names the file that implements it and, where one exists, 
 |---|---|---|
 | TB1 | Browser to Netlify | Pages and scripts one way. Ciphertext, IV, lifetime and id the other. Never the key, never the plaintext |
 | TB2 | Netlify CDN and rate limiter to the functions | Requests that passed the platform's per-IP limit |
-| TB3 | Functions to the Blobs store | Ciphertext records, claim markers, one intake flag |
+| TB3 | Functions to the Blobs store | Ciphertext records with a verifier hash, claim markers, the owner's switch and the automatic brake |
+| TB6 | One deploy to another | Every deploy is reachable at its own permalink. Production deploys share the production store; drafts and previews get a separate one |
 | TB4 | Sender to recipient | The link, over a channel this project does not control |
 | TB5 | Repository to Netlify | Source code becoming the served site |
 
@@ -45,22 +46,24 @@ flowchart LR
     FC["Function: create"]
     FR["Function: reveal"]
     FS["Function: sweep, hourly"]
-    DB[("Blobs store: secrets")]
+    DB[("Blobs store: secrets, production only")]
+    DP[("Blobs store: drafts and previews")]
     LG[("Function logs")]
   end
   S -->|"1 GET pages"| CDN
-  S -->|"2 POST ciphertext, IV, lifetime"| RL
+  S -->|"2 POST ciphertext, IV, lifetime, verifier hash"| RL
   RL --> FC
   FC -->|"3 create-only write of the record"| DB
   FC -->|"4 id"| S
   S -.->|"5 link, key never sent to Netlify"| L
   L -.-> R
   R -->|"6 GET pages, fragment not sent"| CDN
-  R -->|"7 POST id, only after a click"| RL
+  R -->|"7 POST id and verifier, only after a click"| RL
   RL --> FR
-  FR -->|"8 read, claim, delete"| DB
+  FR -->|"8 verify, read, claim, recheck, delete"| DB
   FR -->|"9 ciphertext, IV"| R
   FS -->|"delete expired, count stored"| DB
+  FC -.->|"non-production deploys"| DP
   FC -->|"event and one-way id tag"| LG
   FR -->|"event and one-way id tag"| LG
 ```
@@ -85,17 +88,22 @@ Status values: **Mitigated** (a control exists and a check tries to break it), *
 | T10 | Information disclosure | The length of the ciphertext reveals the length of the secret | Every secret is padded to one size before encryption | `public/js/crypto.js`, SC-09 | Mitigated |
 | T11 | Information disclosure | Logs contain a ciphertext, an id or a client address | The logger writes only fields on a fixed list. Ids appear as a one-way tag | `src/server/log.js`, SC-15 | Mitigated for the application's own logs. What Netlify records about each request is outside this repository |
 | T12 | Information disclosure | An error message reveals internals or echoes input | A fixed set of error codes. Exceptions are logged by class name only | `src/server/http.js`, `src/server/handlers.js`, SC-20 | Mitigated |
-| T13 | Information disclosure | The link is intercepted on its way to the recipient | None possible from here. The one-time property turns silent interception into a noticed one | `src/server/store.js`, SC-01 | Accepted: anyone with the link can read the secret once |
-| T14 | Information disclosure | The same secret is read twice, by replay or by two requests at the same moment | A claim marker written with a create-only write, then read back, then the ciphertext is deleted | `src/server/store.js`, SC-01, SC-02 | Partly. See "The one-time read" below |
-| T15 | Denial of service | Storage is filled with junk secrets | Fixed record size, a longest lifetime, a per-IP rate limit, an hourly sweep, a cap that closes intake, and an owner kill switch | `src/server/validate.js`, `netlify/functions/*.mjs`, `src/server/store.js`, SC-06, SC-16, SC-17 | Partly. Many addresses each under the limit can still fill the cap, and the cap is only checked hourly |
+| T13 | Information disclosure | The link is intercepted on its way to the recipient | None possible from here. The one-time property turns silent interception into a noticed one | `src/server/store.js`, SC-01 | Accepted: anyone with the whole link can read the secret once |
+| T14 | Information disclosure | The same secret is read twice, by replay, by two requests at the same moment, or by a request that stalls across another read, the expiry and a sweep | A claim marker written with a create-only write, read back, then the expiry and the ciphertext's presence checked again, then the ciphertext deleted. Claim markers are kept for a grace period after expiry | `src/server/store.js`, SC-01, SC-02, SC-21 | Partly. See "The one-time read" below |
+| T15 | Denial of service | Storage is filled with junk secrets | Fixed record size, a longest lifetime, a per-IP rate limit, an hourly sweep, an hourly intake threshold, an owner kill switch the sweep cannot undo, and an owner purge by expiry range | `src/server/validate.js`, `netlify/functions/*.mjs`, `src/server/store.js`, `scripts/purge.mjs`, SC-06, SC-16, SC-17 | Partly. The threshold is checked hourly and overshoots between checks. One client under the limit fills it in hours, a handful of addresses within one hour (README facts table). Junk with the longest lifetime keeps intake closed until it expires unless the owner purges it |
 | T16 | Denial of service | The service is used as a file drop or to host malware | One fixed-size ciphertext per request, text only, readable once, never served as a page or a download | `src/server/validate.js`, SC-05, SC-06 | Mitigated |
-| T17 | Denial of service | A link scanner or a chat preview opens the link and uses it up | Loading the page requests nothing. Reading needs a click that sends a POST. GET on the endpoint is refused | `public/js/reveal-page.js`, `src/server/http.js`, SC-03 | Mitigated for scanners that fetch or render. Not for a tool that clicks buttons |
-| T18 | Denial of service | A truncated or mistyped link burns the secret | The page checks the whole fragment before making any request | `public/js/crypto.js`, `test/pages.test.js` | Mitigated |
-| T19 | Denial of service | A flood of requests uses up the free hosting quota | Per-IP rate limit on both endpoints. Cheap refusal paths that do not touch the store | `netlify/functions/*.mjs`, SC-04, SC-14, SC-17 | Accepted beyond that: the free tier has a hard usage ceiling, and the site stops when it is reached. Secrets are not exposed by that, only unavailable |
+| T17 | Denial of service | A link scanner or a chat preview opens the link and uses it up | Loading the page requests nothing. Reading needs a click that sends a POST. GET on the endpoint is refused | `public/js/reveal-page.js`, `src/server/http.js`, SC-03 | Mitigated for scanners that fetch or render. Not for a tool that has the whole link and clicks buttons |
+| T17b | Denial of service | Someone who learns only an id (from a log, a screenshot that cropped the key, a partial copy) burns the secret | The reveal needs a verifier derived from the key with HKDF. The server stores only its SHA-256 and compares in constant time before claiming. An id alone gets 400, a wrong verifier 404, and nothing is claimed | `public/js/crypto.js`, `src/server/handlers.js`, `src/server/validate.js`, SC-22 | Mitigated. Before the cross-vendor review this was open: an id-only request returned 200 and the real recipient then got 404 |
+| T18 | Denial of service | A truncated or mistyped link burns the secret | The page checks the fragment's shape before making any request, which catches truncation. A key with a wrong character still has the right shape, so the page sends a wrong verifier, and the server refuses without claiming | `public/js/crypto.js`, `src/server/handlers.js`, `test/pages.test.js` ("a mistyped key is refused by the server and does not burn the secret") | Mitigated. Until the verifier was added, a one-character typo passed the shape check and burned the secret, so the earlier "Mitigated" covered truncation only |
+| T19 | Denial of service | A flood of requests uses up the free hosting quota | Per-IP rate limit on both endpoints. Cheap refusal paths that do not touch the store | `netlify/functions/*.mjs`, SC-04, SC-14, SC-17 | Accepted beyond that: the free tier has a hard usage ceiling, and the site stops when it is reached. Secrets are not exposed by that, only unavailable. The limit aggregates by IP and domain, and every deploy permalink is its own domain, so old deploys multiply a client's budget until they are deleted |
 | T20 | Denial of service | Ids are brute-forced | The random part is too large to search, and each guess costs the attacker a rate-limited request | `src/server/ids.js`, SC-14 | Mitigated |
 | T21 | Elevation of privilege | Another website makes visitors' browsers call the API | Requests the browser marks as not same-origin are refused. Only `application/json` is accepted, and no CORS header is ever sent | `src/server/http.js`, SC-07 | Mitigated |
 | T22 | Elevation of privilege | The page is framed and the visitor is tricked into clicking Reveal | `frame-ancestors 'none'` and `X-Frame-Options: DENY` | `public/_headers`, SC-11 | Mitigated |
 | T23 | Elevation of privilege | A compromised CI job pushes code or leaks credentials | The workflow token is read-only, the workflow uses no secrets, and it does not deploy | `.github/workflows/ci.yml`, SC-18 | Mitigated |
+| T24 | Tampering | A change that fails CI is merged anyway | A branch ruleset requiring the CI job, pull requests, and no force push or deletion | `.github/rulesets/main.json`, SC-18 | Partly. The ruleset is a committed file and has not been applied, so today it blocks nothing |
+| T25 | Elevation of privilege | An earlier production deploy, still reachable at its permalink, runs code a fix has replaced, against the production store | Delete deploys a fix replaces; `live-check --previous` reports whether an old deploy's API still answers | `docs/operations.md`, `scripts/live-check.mjs` | Partly. A procedure, not a control. Not verified until deployed |
+| T26 | Elevation of privilege | A draft, branch deploy or Deploy Preview runs unreviewed code against real secrets | Each function picks its store from the deploy context; only "production" gets the production store. Deploy Previews stay off if the site is linked to GitHub | `src/server/store.js`, `netlify/functions/*.mjs`, SC-17, `docs/deploy.md` | Partly. The context comes from Netlify and has not been observed |
+| T27 | Tampering | A stored ciphertext is posted again under a new id or lifetime | None. The AES-GCM additional data binds only the format string, because the id is issued after encryption. A re-posted copy still needs the original verifier hash to be read, and reveals nothing new | `public/js/crypto.js` | Accepted, and stated in the README's known limits |
 
 ## Abuse cases for a public anonymous service
 
@@ -106,7 +114,9 @@ Status values: **Mitigated** (a control exists and a check tries to break it), *
 | Scanner burns the link | A mail gateway or chat app fetches the link before the recipient | Nothing is consumed without a click and a POST | T17 |
 | Id brute force | Requests ids hoping to hit a live one | Id size, rate limit, uniform 404, and the ciphertext is no use without the key | T01, T20 |
 | Phishing lure | Sends a Burn Note link that says "log in here" | A secret is shown as plain text and cannot be a clickable or active page | T04 |
-| Burning someone's secret | Opens a link meant for another person | Not preventable. It is at least noticeable | T13 |
+| Burning someone's secret | Opens a link meant for another person | Not preventable with the whole link. It is at least noticeable | T13 |
+| Burning with an id alone | Sends a reveal for an id seen somewhere without its key | The verifier: nothing is claimed without it | T17b |
+| Old deploy as a side door | Uses an earlier deploy's permalink, after a fix, or for a fresh rate-limit budget | Delete old deploys; `live-check --previous` | T19, T25 |
 
 ## The one-time read
 
@@ -127,15 +137,18 @@ So there is no single call that returns a value and deletes it atomically. The s
 
 `consume` in [src/server/store.js](../src/server/store.js):
 
-1. Read `s/<id>` with strong consistency. If it is absent, answer "not found".
+1. Read `s/<id>` with strong consistency. If it is absent, or the SHA-256 of the presented verifier does not equal the stored hash (constant-time compare), answer "not found" and write nothing.
 2. Write `c/<id>` with `onlyIfNew`, holding a random nonce. If the write reports that it changed nothing, another request claimed first: answer "not found".
 3. Read `c/<id>` back. If it does not hold this request's nonce, answer "not found".
-4. Delete `s/<id>`.
-5. Return the ciphertext read in step 1.
+4. Check again that the id has not expired, and read `s/<id>` again. If either fails, answer "not found".
+5. Delete `s/<id>`.
+6. Return the ciphertext read in step 4.
 
-The claim marker stays until the id's own expiry time has passed, when the sweep removes it. A request that read the ciphertext just before it was deleted therefore still finds the claim taken.
+The claim marker stays for a grace period after the id's own expiry (the README facts table gives it), then the sweep removes it. The grace period is far longer than a function may run.
 
-Step 1 comes first so that a request for an id that never existed writes nothing. Otherwise the reveal endpoint would itself be a way to fill storage.
+Step 1 comes first so that a request for an id that never existed, or with the wrong verifier, writes nothing. Otherwise the reveal endpoint would itself be a way to fill storage, or to burn a secret with its id alone.
+
+Why step 4 exists. The cross-vendor review found this interleaving, and it was reproduced deterministically against the real handlers before the fix: reader A passes the expiry check and reads the ciphertext a moment before expiry, then stalls. Reader B claims, deletes and gets the secret. The id expires and a sweep removes B's claim marker. A resumes, its create-only claim now succeeds, and it returned the ciphertext it had read: two 200s, both decrypting. A marker can only be created a second time after the sweep has removed the first, which is after expiry plus the grace period. So the expiry check in step 4 refuses that reader, however early it read. SC-21 and `test/handlers.test.js` run this interleaving, and a fixture without step 4 gives two 200s.
 
 ### What each failure does
 
@@ -155,6 +168,8 @@ Every one of these fails closed: a secret can be lost, but not read twice. The s
 | A second read, after the first has finished, fails | Verified: `test/handlers.test.js`, `test/store.test.js`, SC-01 | Verified: `test/store.test.js`, `test/local-server.test.js` | Not verified |
 | `onlyIfNew` reports `modified: false` for an existing key | Verified | Verified: `test/store.test.js` | Not verified |
 | Of several simultaneous readers exactly one wins | Verified: SC-02, `test/handlers.test.js` | Not asserted. See below | Not verified |
+| A reader stalled across another read, the expiry and a sweep gets nothing | Verified: SC-21, `test/handlers.test.js` | Partly: the expiry check after a won claim runs against the real client in `test/store.test.js` | Not verified |
+| A wrong verifier claims nothing | Verified: SC-22 | Verified: `test/store.test.js` | Not verified |
 
 The in-memory store makes the create-only write atomic, because it checks and writes without yielding. The local `BlobsServer` does not: it checks whether the file exists and writes it in separate asynchronous steps. `node scripts/race-probe.mjs` measures the effect. On that server, a claim alone lets several simultaneous readers win, and the claim with the read-back in step 3 lets far fewer win. The numbers depend on timing, so they are printed by the probe and not committed. The run made while building this is recorded in [DIRECTION.md](../DIRECTION.md), section 4.
 
@@ -162,7 +177,7 @@ That probe is why step 3 exists. It is a second gate for the case where the host
 
 ### The race that remains
 
-If the hosted store's `onlyIfNew` is atomic, as documented, there is no race: one request creates the marker and every other request is refused.
+If the hosted store's `onlyIfNew` is atomic, as documented, there is no race: one request creates the marker within its lifetime, and any request that creates it again does so after expiry and is refused by step 4. This relies on the function clock and the sweep clock agreeing to within the grace period.
 
 If it is not, two requests can both win in this order: request B passes the store's existence check, request A writes its nonce and reads it back, and only then does B's write land and B read its own nonce back. Step 3 narrows the window to that interleaving. It does not close it.
 
