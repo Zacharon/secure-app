@@ -8,60 +8,61 @@
 // 3. A fixture file holding a synthetic key must be flagged. If it is not,
 //    the scanner is not working and clean results above mean nothing.
 //
+// A scan counts as clean only if gitleaks exits 0 and writes an empty JSON
+// report. A crash, a signal, an unexpected exit or a missing report is an
+// ERROR and fails the gate (scripts/lib/tool-results.mjs).
+//
 // gitleaks is looked up on PATH. Set GITLEAKS_BIN to use a specific binary.
 
-import { finish, mark, missingToolMessage, run, toolPath } from "./lib/cli.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const gitleaks = toolPath("gitleaks", "GITLEAKS_BIN");
-const common = ["--no-banner", "--no-color", "--redact", "--report-format", "json", "--report-path", "-", "--exit-code", "1"];
+import { finish, mark, run as defaultRun, toolPath } from "./lib/cli.mjs";
+import { GITLEAKS_LEAK_EXIT, interpretGitleaks } from "./lib/tool-results.mjs";
 
-function scan(label, args) {
-  const result = run(gitleaks, [...args, ...common]);
-  if (result.missing) {
-    return { label, ran: false, findings: null, error: missingToolMessage("gitleaks", "GITLEAKS_BIN") };
-  }
-  try {
-    const findings = JSON.parse(result.stdout || "[]");
-    return {
-      label,
-      ran: true,
-      findings: findings.length,
-      rules: [...new Set(findings.map((finding) => finding.RuleID))].sort(),
-      files: [...new Set(findings.map((finding) => finding.File))].sort(),
-    };
-  } catch {
-    return { label, ran: false, findings: null, error: result.stderr.trim().slice(-400) };
-  }
+const COMMON = [
+  "--no-banner",
+  "--no-color",
+  "--redact",
+  "--report-format",
+  "json",
+  "--report-path",
+  "-",
+  "--exit-code",
+  String(GITLEAKS_LEAK_EXIT),
+];
+
+export function runSecretScan({ run = defaultRun } = {}) {
+  const gitleaks = toolPath("gitleaks", "GITLEAKS_BIN");
+  const scan = (label, args, expect) => {
+    const outcome = interpretGitleaks(run(gitleaks, [...args, ...COMMON]));
+    return { label, ...outcome, pass: outcome.state === expect };
+  };
+  const hasCommits = run("git", ["rev-parse", "--verify", "--quiet", "HEAD"]).status === 0;
+  const result = {
+    tool: "gitleaks",
+    workingTree: scan("working tree", ["dir", ".", "--config", ".gitleaks.toml"], "clean"),
+    history: hasCommits
+      ? scan("git history", ["git", ".", "--config", ".gitleaks.toml"], "clean")
+      : { label: "git history", state: "error", count: null, detail: "no commits yet", pass: false },
+    negativeControl: scan(
+      "negative control, fixture with a synthetic key",
+      ["dir", "test/fixtures/leaked-secret", "--config", "test/fixtures/leaked-secret/gitleaks.toml"],
+      "findings",
+    ),
+  };
+  result.pass = result.workingTree.pass && result.history.pass && result.negativeControl.pass;
+  return result;
 }
 
-const hasCommits = run("git", ["rev-parse", "--verify", "--quiet", "HEAD"]).status === 0;
-const tree = scan("working tree", ["dir", ".", "--config", ".gitleaks.toml"]);
-const history = hasCommits
-  ? scan("git history", ["git", ".", "--config", ".gitleaks.toml"])
-  : { label: "git history", ran: false, findings: null, error: "no commits yet" };
-const fixture = scan("negative control, fixture with a synthetic key", [
-  "dir",
-  "test/fixtures/leaked-secret",
-  "--config",
-  "test/fixtures/leaked-secret/gitleaks.toml",
-]);
-
-const result = {
-  tool: "gitleaks",
-  workingTree: { ...tree, pass: tree.ran && tree.findings === 0 },
-  history: { ...history, pass: history.ran && history.findings === 0 },
-  negativeControl: { ...fixture, pass: fixture.ran && fixture.findings > 0 },
-};
-result.pass = result.workingTree.pass && result.history.pass && result.negativeControl.pass;
-
-finish(result, (r) => {
+export function renderSecretScan(r) {
   const line = (part) =>
-    `  ${mark(part.pass)}  ${part.label}: ${part.ran ? `${part.findings} finding(s)${part.findings ? ` [${part.rules.join(", ")}]` : ""}` : part.error}`;
-  return [
-    "Secret scan (gitleaks)",
-    line(r.workingTree),
-    line(r.history),
-    line(r.negativeControl),
-    r.pass ? "Result: PASS" : "Result: FAIL",
-  ].join("\n");
-});
+    `  ${part.state === "error" ? "ERROR" : mark(part.pass)}  ${part.label}: ${part.detail}${part.rules?.length ? ` [${part.rules.join(", ")}]` : ""}`;
+  return ["Secret scan (gitleaks)", line(r.workingTree), line(r.history), line(r.negativeControl), r.pass ? "Result: PASS" : "Result: FAIL"].join(
+    "\n",
+  );
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  finish(runSecretScan(), renderSecretScan);
+}

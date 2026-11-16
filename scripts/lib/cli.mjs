@@ -34,6 +34,8 @@ export function run(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
   return {
     status: result.status,
+    signal: result.signal ?? null,
+    error: result.error ? String(result.error.code ?? result.error.message) : null,
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
     missing: result.error?.code === "ENOENT",
