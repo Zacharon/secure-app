@@ -8,6 +8,7 @@ const GCM_TAG_BYTES = 16;
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
 const ID_RANDOM_BYTES = 16;
+const VERIFIER_BYTES = 32;
 
 /** Length of the unpadded base64url encoding of `byteLength` bytes. */
 export function base64UrlLength(byteLength) {
@@ -42,6 +43,12 @@ export const LIMITS = Object.freeze({
   maxRevealBodyBytes: 256,
   // Additional authenticated data. Binds every ciphertext to this format.
   aad: "read-once/v1",
+  // The redemption verifier: 32 bytes derived from the key with HKDF under
+  // this label. The server stores only its SHA-256 and asks for the verifier
+  // itself before it releases a secret, so an id alone cannot burn one.
+  verifierBytes: VERIFIER_BYTES,
+  verifierChars: base64UrlLength(VERIFIER_BYTES),
+  verifierInfo: "read-once/v1 redeem",
 });
 
 // An id is "<expiry>.<random>": the expiry time in whole seconds, written in

@@ -10,6 +10,7 @@ import {
   fromBase64Url,
   pad,
   parseFragment,
+  redemptionProof,
   toBase64Url,
   unpad,
   utf8ByteLength,
@@ -120,4 +121,23 @@ test("a link fragment parses only when it is complete", async () => {
   for (const bad of ["", "#", `#${fragment.slice(0, -1)}`, `#${fragment}x`, `#${id}`, `#${id}.`, "#<script>", null, undefined]) {
     assert.equal(parseFragment(bad), null);
   }
+});
+
+test("the redemption verifier is derived from the key, differs from it, and changes with any change to it", async () => {
+  const { key } = await encryptSecret("x");
+  const first = await redemptionProof(key);
+  const again = await redemptionProof(key);
+  assert.deepEqual(first, again, "the same key always gives the same verifier");
+  assert.equal(first.verifier.length, LIMITS.verifierChars);
+  assert.equal(first.verifierHash.length, LIMITS.verifierChars);
+  assert.notEqual(first.verifier, key);
+  assert.notEqual(first.verifierHash, first.verifier);
+  // The hash is SHA-256 of the verifier's bytes, which is what the server recomputes.
+  const recomputed = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", fromBase64Url(first.verifier))));
+  assert.equal(first.verifierHash, recomputed);
+  // One character wrong in the key gives a different verifier.
+  const typo = await redemptionProof(flip(key, 10));
+  assert.notEqual(typo.verifier, first.verifier);
+  assert.notEqual((await redemptionProof((await encryptSecret("x")).key)).verifier, first.verifier);
+  await assert.rejects(redemptionProof(key.slice(0, -2)), DecryptError);
 });

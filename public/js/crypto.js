@@ -119,6 +119,33 @@ export async function decryptSecret({ ciphertext, iv }, keyText, cryptoImpl = gl
   }
 }
 
+/**
+ * Derive the redemption verifier from the key in a link, and its SHA-256.
+ *
+ * HKDF-SHA256 with its own label, so the verifier is a different value from
+ * the encryption key and reveals nothing about it. The sender's browser sends
+ * only `verifierHash` when it stores a secret. The recipient's browser sends
+ * `verifier` when it asks for the secret, and the server compares its hash
+ * with the stored one before it claims anything.
+ *
+ * @returns {Promise<{verifier: string, verifierHash: string}>} base64url strings
+ */
+export async function redemptionProof(keyText, cryptoImpl = globalThis.crypto) {
+  const rawKey = fromBase64Url(keyText);
+  if (rawKey.length !== LIMITS.keyBytes) {
+    throw new DecryptError("key has the wrong length");
+  }
+  const base = await cryptoImpl.subtle.importKey("raw", rawKey, "HKDF", false, ["deriveBits"]);
+  const bits = await cryptoImpl.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode(LIMITS.verifierInfo) },
+    base,
+    LIMITS.verifierBytes * 8,
+  );
+  const verifier = new Uint8Array(bits);
+  const verifierHash = new Uint8Array(await cryptoImpl.subtle.digest("SHA-256", verifier));
+  return { verifier: toBase64Url(verifier), verifierHash: toBase64Url(verifierHash) };
+}
+
 /** Build the part of the link after "#". */
 export function buildFragment(id, key) {
   return `${id}.${key}`;

@@ -16,7 +16,7 @@ import {
   submitSecret,
   waitFor,
 } from "../scripts/lib/page-harness.mjs";
-import { INTAKE_KEY } from "../src/server/store.js";
+import { OWNER_SWITCH_KEY } from "../src/server/store.js";
 import { renderSecretUnsafely, renderSecretWithInnerHtml } from "./fixtures/unsafe-render.js";
 
 const HOSTILE = '<script>window.__secretRan = "yes";</script><img src="x" onerror="window.__secretRan = \'yes\'"><b>bold</b>';
@@ -37,7 +37,7 @@ test("create page: a secret becomes a link whose key is only in the fragment", a
   assert.equal(request.method, "POST");
   assert.equal(request.url, `${TEST_ORIGIN}/api/secrets`);
   const sent = JSON.parse(request.body);
-  assert.deepEqual(Object.keys(sent).sort(), ["ciphertext", "iv", "ttl", "v"]);
+  assert.deepEqual(Object.keys(sent).sort(), ["ciphertext", "iv", "ttl", "v", "verifierHash"]);
   assert.equal(sent.ttl, 86400);
   assert.equal(sent.ciphertext.length, LIMITS.ciphertextChars);
   const everythingSent = JSON.stringify(request);
@@ -74,7 +74,7 @@ test("create page: the byte counter counts UTF-8 bytes", async () => {
 
 test("create page: a closed intake is reported and nothing is shown as a link", async () => {
   const backend = createBackend();
-  await backend.blobs.set(INTAKE_KEY, "closed");
+  await backend.blobs.set(OWNER_SWITCH_KEY, "closed");
   const page = await openCreatePage(backend);
   const link = await submitSecret(page, "will not be stored");
   assert.equal(link, "");
@@ -94,7 +94,7 @@ test("reveal page: loading requests nothing; pressing Reveal shows the secret on
   assert.equal(backend.requests.length, before + 1);
   const reveal = backend.requests.at(-1);
   assert.equal(reveal.method, "POST");
-  assert.deepEqual(Object.keys(JSON.parse(reveal.body)), ["id"]);
+  assert.deepEqual(Object.keys(JSON.parse(reveal.body)), ["id", "verifier"]);
   assert.equal(page.document.getElementById("secret-output").textContent, "one time only");
   // The key is dropped from the address bar once the link has been used.
   assert.equal(page.window.location.hash, "");
@@ -121,16 +121,26 @@ test("reveal page: a truncated link is refused without a request, so it cannot b
   assert.equal(page.document.getElementById("secret-output").textContent, "still unread");
 });
 
-test("reveal page: a link with the right id and the wrong key says so and shows nothing", async () => {
+test("reveal page: a mistyped key is refused by the server and does not burn the secret", async () => {
   const backend = createBackend();
   const link = await submitSecret(await openCreatePage(backend), "needs the right key");
   const { id, key } = parseFragment(new URL(link).hash);
-  const wrongKey = (key[0] === "A" ? "B" : "A") + key.slice(1);
-  const page = await openRevealPage(backend, `#${id}.${wrongKey}`);
-  await pressReveal(page);
-  assert.equal(page.document.getElementById("result").hidden, true);
-  assert.equal(page.document.getElementById("secret-output").textContent, "");
-  assert.match(page.document.getElementById("reveal-status").textContent, /could not be decrypted/);
+  // One character wrong, near each end: the link still has the right shape,
+  // so only the verifier can catch it. (The very last of the 43 characters
+  // carries two padding bits, so some changes to it decode to the same key.
+  // The second-to-last carries six real bits.)
+  const swap = (char) => (char === "A" ? "B" : "A");
+  for (const wrongKey of [swap(key[0]) + key.slice(1), key.slice(0, -2) + swap(key.at(-2)) + key.at(-1)]) {
+    const page = await openRevealPage(backend, `#${id}.${wrongKey}`);
+    await pressReveal(page);
+    assert.equal(page.document.getElementById("result").hidden, true);
+    assert.equal(page.document.getElementById("secret-output").textContent, "");
+    assert.match(page.document.getElementById("reveal-status").textContent, /not available/);
+  }
+  assert.deepEqual(backend.blobs.keys(), [`s/${id}`], "still stored and unclaimed");
+  const right = await openRevealPage(backend, new URL(link).hash);
+  await pressReveal(right);
+  assert.equal(right.document.getElementById("secret-output").textContent, "needs the right key");
 });
 
 test("a secret containing <script> is rendered inert", async () => {

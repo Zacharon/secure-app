@@ -1,4 +1,5 @@
-// Calls to the two API endpoints. Only ciphertext, IV and id are ever sent.
+// Calls to the two API endpoints. Only ciphertext, IV, the verifier's hash,
+// the id and the verifier are ever sent. Never the key, never the plaintext.
 
 export class ApiError extends Error {
   constructor(code, status) {
@@ -38,11 +39,11 @@ async function post(path, body, fetchImpl) {
 }
 
 /** @returns {Promise<{id: string, expiresAt: number}>} */
-export function createSecret({ v, ciphertext, iv, ttl }, fetchImpl = globalThis.fetch) {
-  return post("/api/secrets", { v, ciphertext, iv, ttl }, fetchImpl);
+export function createSecret({ v, ciphertext, iv, ttl, verifierHash }, fetchImpl = globalThis.fetch) {
+  return post("/api/secrets", { v, ciphertext, iv, ttl, verifierHash }, fetchImpl);
 }
 
 /** @returns {Promise<{v: number, ciphertext: string, iv: string}>} */
-export function revealSecret(id, fetchImpl = globalThis.fetch) {
-  return post("/api/secrets/reveal", { id }, fetchImpl);
+export function revealSecret(id, verifier, fetchImpl = globalThis.fetch) {
+  return post("/api/secrets/reveal", { id, verifier }, fetchImpl);
 }

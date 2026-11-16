@@ -8,7 +8,7 @@
 // HTML, so a secret that contains markup is shown as the characters typed.
 
 import { ApiError, revealSecret } from "./api.js";
-import { DecryptError, decryptSecret, parseFragment } from "./crypto.js";
+import { DecryptError, decryptSecret, parseFragment, redemptionProof } from "./crypto.js";
 
 const MESSAGES = {
   malformed:
@@ -52,7 +52,9 @@ export function initRevealPage({ document, location, history, fetchImpl, clipboa
     status.textContent = "";
     let record;
     try {
-      record = await revealSecret(parsed.id, fetchImpl);
+      // Proves to the server that this browser holds the key, without sending it.
+      const { verifier } = await redemptionProof(parsed.key);
+      record = await revealSecret(parsed.id, verifier, fetchImpl);
     } catch (error) {
       const code = error instanceof ApiError ? error.code : "unexpected";
       status.textContent = MESSAGES[code] ?? MESSAGES.unexpected;

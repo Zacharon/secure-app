@@ -4,7 +4,7 @@
 // on this page is ever parsed as HTML.
 
 import { ApiError, createSecret } from "./api.js";
-import { SecretTooLargeError, buildFragment, encryptSecret, utf8ByteLength } from "./crypto.js";
+import { SecretTooLargeError, buildFragment, encryptSecret, redemptionProof, utf8ByteLength } from "./crypto.js";
 import { LIMITS } from "./limits.js";
 
 const MESSAGES = {
@@ -47,8 +47,9 @@ export function initCreatePage({ document, location, fetchImpl, clipboard }) {
     submit.disabled = true;
     try {
       const { ciphertext, iv, key } = await encryptSecret(plaintext);
+      const { verifierHash } = await redemptionProof(key);
       const { id, expiresAt } = await createSecret(
-        { v: LIMITS.version, ciphertext, iv, ttl: Number(ttl.value) },
+        { v: LIMITS.version, ciphertext, iv, ttl: Number(ttl.value), verifierHash },
         fetchImpl,
       );
       // The key goes after "#". Browsers do not send that part to any server.
