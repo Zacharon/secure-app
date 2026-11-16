@@ -16,15 +16,35 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { DecryptError, SecretTooLargeError, decryptSecret, encryptSecret, parseFragment } from "../public/js/crypto.js";
+import {
+  DecryptError,
+  SecretTooLargeError,
+  decryptSecret,
+  encryptSecret,
+  parseFragment,
+  redemptionProof,
+  toBase64Url,
+} from "../public/js/crypto.js";
 import { ID_PATTERN, LIMITS } from "../public/js/limits.js";
 import { renderSecret } from "../public/js/reveal-page.js";
 import { handleCreate, handleReveal, handleSweep } from "../src/server/handlers.js";
 import { newId } from "../src/server/ids.js";
 import { createLogger } from "../src/server/log.js";
 import { MemoryBlobs } from "../src/server/memory-blobs.js";
-import { INTAKE_KEY, createSecretStore } from "../src/server/store.js";
-import { createReadThenDeleteStore, createReplayStore } from "../test/fixtures/broken-stores.js";
+import {
+  BRAKE_KEY,
+  CLAIM_GRACE_SECONDS,
+  OWNER_SWITCH_KEY,
+  STORE_NAME,
+  createSecretStore,
+  storeNameForContext,
+} from "../src/server/store.js";
+import {
+  createNoRecheckStore,
+  createNoVerifierStore,
+  createReadThenDeleteStore,
+  createReplayStore,
+} from "../test/fixtures/broken-stores.js";
 import { renderSecretUnsafely } from "../test/fixtures/unsafe-render.js";
 import { headersForPath, parseHeadersFile } from "./lib/headers-file.mjs";
 import {
@@ -39,7 +59,9 @@ import {
   checkApiFunctionConfig,
   checkHeaderPolicy,
   checkHtml,
+  checkRuleset,
   checkSecurityTxt,
+  checkServedOrigins,
   checkWorkflow,
 } from "./lib/policy.mjs";
 
@@ -59,9 +81,21 @@ function apiRequest(pathname, body, { method = "POST", headers = {} } = {}) {
   return new Request(TEST_ORIGIN + pathname, init);
 }
 
-/** The real handlers on an in-memory store, with a clock that can be moved. */
-function harness(storeFactory = createSecretStore) {
+// Verifiers made by sealed(), by the hash the create request carries. The
+// harness uses them to send a reveal the way the real page does.
+const verifiers = new Map();
+
+/** A well-formed verifier that matches nothing. */
+const strayVerifier = () => toBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(LIMITS.verifierBytes)));
+
+/**
+ * The real handlers on an in-memory store, with a clock that can be moved.
+ * `reveal({ id })` adds the verifier the sender's browser would hold, as the
+ * real page does. `revealRaw` sends the body exactly as given.
+ */
+function harness(storeFactory = createSecretStore, wrap = (blobs) => blobs) {
   const blobs = new MemoryBlobs();
+  const verifierById = new Map();
   const calls = { get: 0, set: 0, delete: 0, list: 0 };
   const counted = {
     get: (...args) => ((calls.get += 1), blobs.get(...args)),
@@ -69,10 +103,16 @@ function harness(storeFactory = createSecretStore) {
     delete: (...args) => ((calls.delete += 1), blobs.delete(...args)),
     list: (...args) => ((calls.list += 1), blobs.list(...args)),
   };
+  const withVerifier = (body) => {
+    if (typeof body !== "object" || body === null || Array.isArray(body) || "verifier" in body || !("id" in body)) {
+      return body;
+    }
+    return { ...body, verifier: verifierById.get(body.id) ?? strayVerifier() };
+  };
   const logLines = [];
   const state = { now: NOW };
   const options = {
-    store: storeFactory(counted),
+    store: storeFactory(wrap(counted)),
     now: () => state.now,
     log: createLogger((line) => logLines.push(line)),
   };
@@ -82,22 +122,31 @@ function harness(storeFactory = createSecretStore) {
     logLines,
     state,
     options,
-    create: (body, extra) => handleCreate(apiRequest("/api/secrets", body, extra), options),
-    reveal: (body, extra) => handleReveal(apiRequest("/api/secrets/reveal", body, extra), options),
+    async create(body, extra) {
+      const response = await handleCreate(apiRequest("/api/secrets", body, extra), options);
+      if (response.status === 201 && verifiers.has(body?.verifierHash)) {
+        verifierById.set((await response.clone().json()).id, verifiers.get(body.verifierHash));
+      }
+      return response;
+    },
+    reveal: (body, extra) => handleReveal(apiRequest("/api/secrets/reveal", withVerifier(body), extra), options),
+    revealRaw: (body, extra) => handleReveal(apiRequest("/api/secrets/reveal", body, extra), options),
     sweep: (limits) => handleSweep({ ...options, limits }),
   };
 }
 
 async function sealed(plaintext = "synthetic secret", ttl = 3600) {
   const { ciphertext, iv, key } = await encryptSecret(plaintext);
-  return { body: { v: LIMITS.version, ciphertext, iv, ttl }, key };
+  const { verifier, verifierHash } = await redemptionProof(key);
+  verifiers.set(verifierHash, verifier);
+  return { body: { v: LIMITS.version, ciphertext, iv, ttl, verifierHash }, key, verifier };
 }
 
 async function createOne(h, plaintext, ttl) {
-  const { body, key } = await sealed(plaintext, ttl);
+  const { body, key, verifier } = await sealed(plaintext, ttl);
   const response = await h.create(body);
   const { id } = await response.json();
-  return { id, key, status: response.status };
+  return { id, key, verifier, status: response.status };
 }
 
 const statuses = (responses) => responses.map((response) => response.status).join(", ");
@@ -385,7 +434,7 @@ const CHECKS = [
       const sameLength = short.ciphertext.length === long.ciphertext.length;
       return {
         blocked: {
-          pass: leaks === 0 && urlsClean && keysSent.join(" | ") === "ciphertext+iv+ttl+v | id" && sameLength,
+          pass: leaks === 0 && urlsClean && keysSent.join(" | ") === "ciphertext+iv+ttl+v+verifierHash | id+verifier" && sameLength,
           detail: `Across a create and a reveal driven through the real pages, the key and the plaintext appeared in 0 requests, 0 log lines and 0 store keys. Fields sent: ${keysSent.join(" | ")}. A 1-byte and a ${LIMITS.maxPlaintextBytes}-byte secret produce ciphertexts of the same length, ${short.ciphertext.length} characters.`,
         },
         control: {
@@ -472,7 +521,7 @@ const CHECKS = [
         },
       }));
       const closed = harness();
-      await closed.blobs.set(INTAKE_KEY, "closed");
+      await closed.blobs.set(OWNER_SWITCH_KEY, "closed");
       const responses = [
         created,
         await h.reveal({ id }),
@@ -521,16 +570,15 @@ const CHECKS = [
       for (const page of pages) {
         problems.push(...checkHtml(await read(`public/${page}`)).map((problem) => `${page}: ${problem}`));
       }
-      // Apart from the SVG namespace and the disclosure links in security.txt,
-      // no file the site serves may name another origin at all.
-      const allowed = { "favicon.svg": 1, ".well-known/security.txt": 2 };
+      // No file the site serves may name another origin, apart from the SVG
+      // namespace and the approved fields of security.txt (checked by SC-19).
       for (const file of files) {
-        const urls = (await read(`public/${file}`)).match(/https?:\/\//g) ?? [];
-        if (urls.length !== (allowed[file] ?? 0)) {
-          problems.push(`${file}: ${urls.length} absolute URLs`);
-        }
+        problems.push(...checkServedOrigins(file, await read(`public/${file}`)));
       }
-      const bad = checkHtml(await read("test/fixtures/bad-html/inline-script.html"));
+      const bad = [
+        ...checkHtml(await read("test/fixtures/bad-html/inline-script.html")),
+        ...checkServedOrigins("js/fixture.js", 'fetch("https://tracker.example/collect")'),
+      ];
       return {
         blocked: {
           pass: problems.length === 0 && pages.length === 3,
@@ -540,8 +588,8 @@ const CHECKS = [
               : problems.join("; "),
         },
         control: {
-          pass: bad.length >= 5,
-          detail: `The fixture page (inline script, CDN script, inline style, onload) was rejected with ${bad.length} violations.`,
+          pass: bad.length >= 6,
+          detail: `The fixture page (inline script, CDN script, inline style, onload) and a script naming another origin were rejected with ${bad.length} violations.`,
         },
       };
     },
@@ -604,7 +652,7 @@ const CHECKS = [
       await h.reveal({ id });
       await h.create({ ...body, filename: "x" });
       const text = h.logLines.join("\n");
-      const forbidden = [body.ciphertext, body.iv, id, id.split(".")[1], "203.0.113.7", "synthetic-agent"];
+      const forbidden = [body.ciphertext, body.iv, body.verifierHash, verifiers.get(body.verifierHash), id, id.split(".")[1], "203.0.113.7", "synthetic-agent"];
       const leaked = forbidden.filter((value) => text.includes(value)).length;
       const dropped = [];
       createLogger((line) => dropped.push(line))("probe", { route: "create", ciphertext: "CIPHERTEXT", id: "FULL-ID", ip: "203.0.113.7" });
@@ -614,7 +662,7 @@ const CHECKS = [
       return {
         blocked: {
           pass: leaked === 0 && dropped[0] === '{"event":"probe","route":"create"}',
-          detail: `${h.logLines.length} log lines from a create, two reveals and a refused request contained 0 of: ciphertext, IV, full id, id random part, client address, user agent. The logger dropped fields that are not on its list.`,
+          detail: `${h.logLines.length} log lines from a create, two reveals and a refused request contained 0 of: ciphertext, IV, verifier, verifier hash, full id, id random part, client address, user agent. The logger dropped fields that are not on its list.`,
         },
         control: {
           pass: /^[0-9a-f]{8}$/.test(createdEvent?.idTag ?? "") && createdEvent.idTag === revealedEvent?.idTag,
@@ -626,35 +674,61 @@ const CHECKS = [
   {
     id: "SC-16",
     phase: "Operations",
-    title: "Intake can be closed, by the owner or by a storage cap",
-    evidence: ["src/server/store.js", "src/server/handlers.js", "docs/operations.md"],
+    title: "Intake can be closed, by the owner or by the hourly threshold",
+    evidence: ["src/server/store.js", "src/server/handlers.js", "docs/operations.md", "test/handlers.test.js"],
     async run() {
       const h = harness();
       const { body } = await sealed();
       const early = await createOne(h);
-      await h.blobs.set(INTAKE_KEY, "closed");
+      await h.blobs.set(OWNER_SWITCH_KEY, "closed");
       const refused = await h.create(body);
       const stillReadable = await h.reveal({ id: early.id });
-      await h.sweep({ maxStoredSecrets: 2 });
-      const stillClosed = (await h.blobs.get(INTAKE_KEY)) === "closed";
+      await h.sweep({ intakeThreshold: 2 });
+      const stillClosed = (await h.blobs.get(OWNER_SWITCH_KEY)) === "closed";
+
+      // The owner closes intake while a sweep that is about to lift the brake
+      // is paused. The sweep must not undo the owner's switch.
+      let release;
+      const paused = new Promise((resolve) => (release = resolve));
+      const racing = harness(createSecretStore, (blobs) => ({
+        ...blobs,
+        get: async (key) => {
+          const value = await blobs.get(key);
+          if (key === BRAKE_KEY) {
+            await paused;
+          }
+          return value;
+        },
+      }));
+      await racing.blobs.set(BRAKE_KEY, "full");
+      const sweeping = racing.sweep({ intakeThreshold: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await racing.blobs.set(OWNER_SWITCH_KEY, "closed");
+      release();
+      const raced = await sweeping;
 
       const capped = harness();
       await capped.create(body);
       await capped.create(body);
-      const atCap = await capped.sweep({ maxStoredSecrets: 2 });
-      const overCap = await capped.create(body);
+      const atThreshold = await capped.sweep({ intakeThreshold: 2 });
+      const overThreshold = await capped.create(body);
       capped.state.now = NOW + 2 * HOUR;
-      const afterExpiry = await capped.sweep({ maxStoredSecrets: 2 });
+      const afterExpiry = await capped.sweep({ intakeThreshold: 2 });
       const reopened = await capped.create(body);
       return {
         blocked: {
           pass:
-            refused.status === 503 && stillClosed && atCap.intake === "full" && overCap.status === 503 && afterExpiry.deleted === 2,
-          detail: `With the kill switch set, a create returned ${refused.status} and the sweep left the switch alone. With the cap set to 2 and 2 secrets stored, the sweep closed intake and the next create returned ${overCap.status}.`,
+            refused.status === 503 &&
+            stillClosed &&
+            raced.intake === "closed" &&
+            atThreshold.intake === "full" &&
+            overThreshold.status === 503 &&
+            afterExpiry.deleted === 2,
+          detail: `With the owner's switch set, a create returned ${refused.status} and the sweep left the switch alone. With the owner closing intake while a sweep was lifting the brake, intake ended "${raced.intake}". With the threshold set to 2 and 2 secrets stored, the sweep closed intake and the next create returned ${overThreshold.status}.`,
         },
         control: {
           pass: stillReadable.status === 200 && afterExpiry.intake === "open" && reopened.status === 201,
-          detail: `A secret stored earlier could still be read (${stillReadable.status}) while intake was closed. Once the stored secrets expired, the sweep reopened intake and a create returned ${reopened.status}.`,
+          detail: `A secret stored earlier could still be read (${stillReadable.status}) while intake was closed. Once the stored secrets expired, the sweep lifted its brake and a create returned ${reopened.status}.`,
         },
       };
     },
@@ -662,8 +736,8 @@ const CHECKS = [
   {
     id: "SC-17",
     phase: "Implementation",
-    title: "API functions are POST-only and rate limited per IP",
-    evidence: ["netlify/functions/create.mjs", "netlify/functions/reveal.mjs", "netlify/functions/sweep.mjs"],
+    title: "API functions are POST-only, rate limited per IP, and keep previews off the production store",
+    evidence: ["netlify/functions/create.mjs", "netlify/functions/reveal.mjs", "netlify/functions/sweep.mjs", "src/server/store.js"],
     async run() {
       const create = (await load("netlify/functions/create.mjs")).config;
       const reveal = (await load("netlify/functions/reveal.mjs")).config;
@@ -675,6 +749,18 @@ const CHECKS = [
       if (sweep.path !== undefined || typeof sweep.schedule !== "string") {
         problems.push("sweep: must be schedule-only, with no URL");
       }
+      // Each function picks its store from the deploy context Netlify passes it.
+      for (const name of ["create", "reveal", "sweep"]) {
+        const source = await read(`netlify/functions/${name}.mjs`);
+        if (!source.includes("storeNameForContext(context?.deploy?.context)") || /STORE_NAME/.test(source)) {
+          problems.push(`${name}: does not choose its store by deploy context`);
+        }
+      }
+      const contexts = ["production", "deploy-preview", "branch-deploy", "dev", undefined, "Production"];
+      const chosen = contexts.map((context) => storeNameForContext(context));
+      if (chosen.filter((name) => name === STORE_NAME).length !== 1 || chosen[0] !== STORE_NAME) {
+        problems.push("a context other than production would use the production store");
+      }
       const bad = checkApiFunctionConfig((await load("test/fixtures/bad-function-config.js")).config);
       const limit = (config) => `${config.rateLimit.windowLimit} per ${config.rateLimit.windowSize} s`;
       return {
@@ -682,7 +768,7 @@ const CHECKS = [
           pass: problems.length === 0,
           detail:
             problems.length === 0
-              ? `Config read from the function files: create is POST ${create.path}, ${limit(create)} per IP; reveal is POST ${reveal.path}, ${limit(reveal)} per IP; sweep has a schedule and no URL. The limit itself is enforced by Netlify and is not exercised here.`
+              ? `Config read from the function files: create is POST ${create.path}, ${limit(create)} per IP; reveal is POST ${reveal.path}, ${limit(reveal)} per IP; sweep has a schedule and no URL. All three choose their store by deploy context, and of ${contexts.length} contexts tried only "production" maps to the production store. The limit and the context are supplied by Netlify and are not exercised here.`
               : problems.join("; "),
         },
         control: {
@@ -695,8 +781,8 @@ const CHECKS = [
   {
     id: "SC-18",
     phase: "Verification",
-    title: "CI actions are pinned and the token is read-only",
-    evidence: [".github/workflows/ci.yml", "scripts/lib/policy.mjs", "test/fixtures/bad-workflow/unpinned.yml"],
+    title: "CI actions are pinned, the token is read-only, and a ruleset requires the job",
+    evidence: [".github/workflows/ci.yml", ".github/rulesets/main.json", "scripts/lib/policy.mjs", "test/fixtures/bad-workflow/unpinned.yml", "test/fixtures/bad-ruleset/main.json"],
     async run() {
       const directory = ".github/workflows";
       const files = (await readdir(path.join(ROOT, directory))).filter((file) => /\.ya?ml$/.test(file)).sort();
@@ -707,18 +793,23 @@ const CHECKS = [
         actions += (text.match(/^\s*(?:-\s*)?uses:/gm) ?? []).length;
         problems.push(...checkWorkflow(text).map((problem) => `${file}: ${problem}`));
       }
+      const workflowTexts = await Promise.all(files.map((file) => read(`${directory}/${file}`)));
+      const ruleset = JSON.parse(await read(".github/rulesets/main.json"));
+      problems.push(...checkRuleset(ruleset, workflowTexts).map((problem) => `ruleset: ${problem}`));
+      const required = ruleset.rules.find((rule) => rule.type === "required_status_checks").parameters.required_status_checks;
       const bad = checkWorkflow(await read("test/fixtures/bad-workflow/unpinned.yml"));
+      const badRuleset = checkRuleset(JSON.parse(await read("test/fixtures/bad-ruleset/main.json")), workflowTexts);
       return {
         blocked: {
           pass: problems.length === 0 && files.length > 0 && actions > 0,
           detail:
             problems.length === 0
-              ? `${files.length} workflow (${files.join(", ")}): top-level permissions are contents: read, and all ${actions} action references are pinned to a 40-character commit SHA.`
+              ? `${files.length} workflow (${files.join(", ")}): top-level permissions are contents: read, and all ${actions} action references are pinned to a 40-character commit SHA. The committed ruleset requires the check "${required.map((check) => check.context).join('", "')}", which is the workflow's job, plus pull requests and no force push or deletion. The ruleset is a file only: it has not been applied to any repository.`
               : problems.join("; "),
         },
         control: {
-          pass: bad.length === 3,
-          detail: `The fixture workflow (tag pin, write-all, pull_request_target) was rejected with ${bad.length} violations.`,
+          pass: bad.length === 3 && badRuleset.length >= 5,
+          detail: `The fixture workflow (tag pin, write-all, pull_request_target) was rejected with ${bad.length} violations, and a fixture ruleset requiring a check no job reports, with a bypass, with ${badRuleset.length}.`,
         },
       };
     },
@@ -787,6 +878,86 @@ const CHECKS = [
         control: {
           pass: logged === 2,
           detail: `Both failures were still logged, by error class only (${logged} lines), so they are not silent.`,
+        },
+      };
+    },
+  },
+  {
+    id: "SC-21",
+    phase: "Design",
+    title: "A reader paused past expiry cannot win a second time",
+    evidence: ["src/server/store.js", "test/fixtures/broken-stores.js", "test/handlers.test.js"],
+    async run() {
+      // Reader A reads the ciphertext one second before expiry and stalls.
+      // Reader B reveals it. The id expires, and a sweep well past the claim
+      // grace period removes B's claim marker. Then A carries on.
+      const race = async (storeFactory) => {
+        let release = null;
+        let stalled = false;
+        const h = harness(storeFactory, (blobs) => ({
+          ...blobs,
+          get: async (key) => {
+            const value = await blobs.get(key);
+            if (key.startsWith("s/") && release === null && !stalled) {
+              stalled = true;
+              await new Promise((resolve) => (release = resolve));
+            }
+            return value;
+          },
+        }));
+        stalled = true;
+        const { id } = await createOne(h, "paused reader", 3600);
+        stalled = false;
+        h.state.now = NOW + HOUR - 1000;
+        const readerA = h.reveal({ id });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const readerB = await h.reveal({ id });
+        h.state.now = NOW + HOUR + (CLAIM_GRACE_SECONDS + 60) * 1000;
+        const swept = await h.sweep();
+        release();
+        const a = await readerA;
+        return { statuses: [a.status, readerB.status], swept };
+      };
+      const fixed = await race(createSecretStore);
+      const broken = await race(createNoRecheckStore);
+      return {
+        blocked: {
+          pass: fixed.statuses.join(",") === "404,200" && fixed.swept.deleted >= 1,
+          detail: `Reader B got ${fixed.statuses[1]}. Reader A, resumed after the expiry and a sweep that deleted ${fixed.swept.deleted} entries, got ${fixed.statuses[0]}: the claim succeeds but the expiry is checked again before anything is returned.`,
+        },
+        control: {
+          pass: broken.statuses.join(",") === "200,200",
+          detail: `The same interleaving against a fixture store without that second check returned ${broken.statuses.join(" and ")}: two readers got the secret.`,
+        },
+      };
+    },
+  },
+  {
+    id: "SC-22",
+    phase: "Design",
+    title: "Knowing the id alone cannot burn a secret",
+    evidence: ["public/js/crypto.js", "src/server/handlers.js", "src/server/validate.js", "test/fixtures/broken-stores.js"],
+    async run() {
+      const h = harness();
+      const { id, verifier, key } = await createOne(h, "needs the verifier");
+      const idOnly = await h.revealRaw({ id });
+      const wrong = await h.revealRaw({ id, verifier: strayVerifier() });
+      const keyAsVerifier = await h.revealRaw({ id, verifier: key });
+      const stillStored = h.blobs.keys().includes(`s/${id}`) && !h.blobs.keys().includes(`c/${id}`);
+      const right = await h.revealRaw({ id, verifier });
+
+      const broken = harness(createNoVerifierStore);
+      const victim = await createOne(broken, "burnable");
+      const attacker = await broken.revealRaw({ id: victim.id, verifier: strayVerifier() });
+      const recipient = await broken.revealRaw({ id: victim.id, verifier: victim.verifier });
+      return {
+        blocked: {
+          pass: idOnly.status === 400 && wrong.status === 404 && keyAsVerifier.status === 404 && stillStored,
+          detail: `A reveal with the id alone returned ${idOnly.status}, with a wrong verifier ${wrong.status}, and with the encryption key in place of the verifier ${keyAsVerifier.status}. The secret was still stored and unclaimed afterwards.`,
+        },
+        control: {
+          pass: right.status === 200 && attacker.status === 200 && recipient.status === 404,
+          detail: `The verifier derived from the link's key returned ${right.status}. Against a fixture store that skips the check, a wrong verifier got ${attacker.status} and the real recipient then got ${recipient.status}.`,
         },
       };
     },

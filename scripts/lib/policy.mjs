@@ -212,20 +212,51 @@ export function checkApiFunctionConfig(config) {
   return problems;
 }
 
-/** RFC 9116 basics, plus this project's rule: no email address. */
+// The fields RFC 9116 defines. Anything else in security.txt is refused, so
+// the file cannot be used to point at an origin nobody approved.
+const SECURITY_TXT_FIELDS = new Set([
+  "acknowledgments",
+  "canonical",
+  "contact",
+  "csaf",
+  "encryption",
+  "expires",
+  "hiring",
+  "policy",
+  "preferred-languages",
+]);
+// Fields whose value must be an https URL.
+const SECURITY_TXT_URL_FIELDS = new Set(["acknowledgments", "canonical", "contact", "csaf", "encryption", "hiring", "policy"]);
+
+/**
+ * RFC 9116 field rules, plus this project's rules: no email address, every
+ * URL in an approved field and over https, Canonical (if present) naming a
+ * security.txt path, and no URL in a comment.
+ */
 export function checkSecurityTxt(text, nowMs) {
   const problems = [];
-  const fields = text
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== "" && !line.startsWith("#"))
+  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+  for (const comment of lines.filter((line) => line.startsWith("#"))) {
+    if (/https?:\/\//i.test(comment)) {
+      problems.push("a comment contains a URL");
+    }
+  }
+  const fields = lines
+    .filter((line) => !line.startsWith("#"))
     .map((line) => [line.slice(0, line.indexOf(":")).trim().toLowerCase(), line.slice(line.indexOf(":") + 1).trim()]);
-  const contacts = fields.filter(([name]) => name === "contact").map(([, value]) => value);
-  if (contacts.length === 0) {
+  for (const [name, value] of fields) {
+    if (!SECURITY_TXT_FIELDS.has(name)) {
+      problems.push(`unknown field: ${name}`);
+    } else if (SECURITY_TXT_URL_FIELDS.has(name) && !/^https:\/\/[^\s/]+\.[^\s/]+\/\S*$/.test(value)) {
+      problems.push(`${name[0].toUpperCase()}${name.slice(1)} is not an https URL: ${value}`);
+    }
+  }
+  if (!fields.some(([name]) => name === "contact")) {
     problems.push("no Contact field");
   }
-  for (const contact of contacts) {
-    if (!contact.startsWith("https://")) {
-      problems.push(`Contact is not an https URL: ${contact}`);
+  for (const [, value] of fields.filter(([name]) => name === "canonical")) {
+    if (!value.endsWith("/.well-known/security.txt")) {
+      problems.push(`Canonical does not name a security.txt: ${value}`);
     }
   }
   if (/mailto:|[\w.+-]+@[\w-]+\.[\w.]+/.test(text)) {
@@ -236,6 +267,130 @@ export function checkSecurityTxt(text, nowMs) {
     problems.push("needs exactly one valid Expires field");
   } else if (expires[0] <= nowMs) {
     problems.push("Expires is in the past");
+  }
+  return problems;
+}
+
+/**
+ * A file the site serves may name no other origin. Two exceptions, each
+ * checked by its own rule rather than by counting: the SVG namespace in an
+ * SVG file, and the approved fields of security.txt (checkSecurityTxt).
+ */
+export function checkServedOrigins(file, text) {
+  if (file === ".well-known/security.txt") {
+    return [];
+  }
+  const urls = text.match(/https?:\/\/[^\s"'<>)]+/g) ?? [];
+  const allowed = file.endsWith(".svg") ? ["http://www.w3.org/2000/svg"] : [];
+  return urls.filter((url) => !allowed.includes(url)).map((url) => `${file}: names another origin: ${url}`);
+}
+
+/**
+ * The README's deployment and CI status, from explicit markers:
+ *   <!-- deployment-status: not-deployed -->
+ *   <!-- deployment-status: deployed https://example.netlify.app -->
+ *   <!-- ci-status: not-run -->   or   <!-- ci-status: run -->
+ * The rest of the README must agree with them, so the owner's post-deploy
+ * edit (change the marker, put the URL in) passes and a half-done one fails.
+ */
+export function checkReadmeStatus(readme) {
+  const problems = [];
+  const deploy = /<!-- deployment-status: (not-deployed|deployed (https:\/\/\S+)) -->/.exec(readme);
+  const deployedUrls = readme.match(/https?:\/\/[\w.-]+\.netlify\.app\S*/gi) ?? [];
+  if (!deploy) {
+    problems.push("no deployment-status marker");
+  } else if (deploy[1] === "not-deployed") {
+    if (!/Not deployed yet/.test(readme)) {
+      problems.push('marker says not-deployed but the README does not say "Not deployed yet"');
+    }
+    if (deployedUrls.length > 0) {
+      problems.push("marker says not-deployed but the README names a deployed URL");
+    }
+  } else {
+    if (/Not deployed yet/.test(readme)) {
+      problems.push('marker says deployed but the README still says "Not deployed yet"');
+    }
+    if (readme.split(deploy[2]).length < 3) {
+      problems.push("the deployed URL in the marker does not appear in the README text");
+    }
+  }
+  const ci = /<!-- ci-status: (not-run|run) -->/.exec(readme);
+  if (!ci) {
+    problems.push("no ci-status marker");
+  } else if (ci[1] === "not-run" && !/not yet run on GitHub/.test(readme)) {
+    problems.push('marker says CI has not run but the README does not say "not yet run on GitHub"');
+  } else if (ci[1] === "run" && /not yet run on GitHub/.test(readme)) {
+    problems.push('marker says CI has run but the README still says "not yet run on GitHub"');
+  }
+  if (/badge|shields\.io/i.test(readme)) {
+    problems.push("the README shows a badge");
+  }
+  return problems;
+}
+
+// GitHub Actions reports its checks under this app id.
+const GITHUB_ACTIONS_APP_ID = 15368;
+
+/** The check names a workflow's jobs report: each job's `name:`, or its id. */
+export function workflowCheckNames(text) {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  const names = [];
+  for (const line of start === -1 ? [] : lines.slice(start + 1)) {
+    if (/^\S/.test(line)) {
+      break;
+    }
+    const job = /^ {2}([\w-]+):\s*$/.exec(line);
+    const name = /^ {4}name:\s*["']?(.+?)["']?\s*$/.exec(line);
+    if (job) {
+      names.push(job[1]);
+    } else if (name && names.length > 0) {
+      names[names.length - 1] = name[1];
+    }
+  }
+  return names;
+}
+
+/**
+ * A branch ruleset that makes the CI gate binding: active on the default
+ * branch, no bypass, no deletion or force push, changes through a pull
+ * request, and every job of the workflows required to pass, by the exact
+ * name GitHub Actions reports.
+ */
+export function checkRuleset(ruleset, workflowTexts) {
+  const problems = [];
+  if (ruleset?.enforcement !== "active") {
+    problems.push("enforcement is not active");
+  }
+  if (ruleset?.target !== "branch" || !ruleset?.conditions?.ref_name?.include?.includes("~DEFAULT_BRANCH")) {
+    problems.push("does not target the default branch");
+  }
+  if ((ruleset?.bypass_actors ?? []).length > 0) {
+    problems.push("has bypass actors");
+  }
+  const rules = new Map((ruleset?.rules ?? []).map((rule) => [rule.type, rule]));
+  for (const type of ["deletion", "non_fast_forward", "pull_request", "required_status_checks"]) {
+    if (!rules.has(type)) {
+      problems.push(`no ${type} rule`);
+    }
+  }
+  const checks = rules.get("required_status_checks")?.parameters;
+  if (checks) {
+    if (checks.strict_required_status_checks_policy !== true) {
+      problems.push("required checks are not strict (branch must be up to date)");
+    }
+    const required = checks.required_status_checks ?? [];
+    if (required.some((check) => check.integration_id !== GITHUB_ACTIONS_APP_ID)) {
+      problems.push("a required check is not tied to GitHub Actions");
+    }
+    const wanted = workflowTexts.flatMap(workflowCheckNames).sort();
+    const named = required.map((check) => check.context).sort();
+    for (const name of named.filter((context) => !wanted.includes(context))) {
+      problems.push(`requires a check no workflow job reports: ${name}`);
+    }
+    for (const name of wanted.filter((job) => !named.includes(job))) {
+      problems.push(`does not require the workflow job: ${name}`);
+    }
   }
   return problems;
 }

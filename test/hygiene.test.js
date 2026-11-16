@@ -8,6 +8,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { checkReadmeStatus } from "../scripts/lib/policy.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKIP_DIRS = new Set(["node_modules", ".git", ".tmp", ".netlify"]);
 const SELF = "test/hygiene.test.js";
@@ -78,15 +80,14 @@ test("docs avoid marketing words and em dashes", () => {
   }
 });
 
-test("the README says the site is not deployed and CI has not run, and shows no badge", () => {
+test("the README states who wrote it, that data is synthetic, and a status that matches its markers", () => {
   const readme = texts.get("README.md");
-  assert.match(readme, /not deployed yet/i);
-  assert.match(readme, /not yet run on GitHub/i);
   assert.match(readme, /written by an AI agent/i);
   assert.match(readme, /synthetic/i);
   assert.match(readme, /```mermaid/);
-  assert.doesNotMatch(readme, /badge|shields\.io/i);
-  assert.doesNotMatch(readme, /https?:\/\/[\w.-]+\.netlify\.app/i, "no deployed-looking URL before a deploy exists");
+  // Deployment and CI status come from explicit markers, so the owner's
+  // post-deploy edit passes. See checkReadmeStatus in scripts/lib/policy.mjs.
+  assert.deepEqual(checkReadmeStatus(readme), []);
 });
 
 test("DIRECTION.md keeps the required sections and the corrections notice", () => {

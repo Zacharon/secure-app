@@ -12,10 +12,15 @@ import {
   checkApiFunctionConfig,
   checkHeaderPolicy,
   checkHtml,
+  checkReadmeStatus,
+  checkRuleset,
   checkSecurityTxt,
+  checkServedOrigins,
   checkWorkflow,
   parseCsp,
+  workflowCheckNames,
 } from "../scripts/lib/policy.mjs";
+import { NON_PRODUCTION_STORE_NAME, STORE_NAME, storeNameForContext } from "../src/server/store.js";
 import { config as createConfig } from "../netlify/functions/create.mjs";
 import { config as revealConfig } from "../netlify/functions/reveal.mjs";
 import { config as sweepConfig } from "../netlify/functions/sweep.mjs";
@@ -152,10 +157,92 @@ test("security.txt is valid and SECURITY.md agrees with it", async () => {
 test("negative control: a bad security.txt is rejected", async () => {
   const problems = checkSecurityTxt(await read("test/fixtures/bad-security.txt"), Date.now());
   assert.deepEqual(problems, ["Contact is not an https URL: mailto:security-team", "contains an email address", "Expires is in the past"]);
+  const real = await read("public/.well-known/security.txt");
+  assert.ok(checkSecurityTxt(`${real}Script: https://cdn.example/x.js
+`, Date.now()).includes("unknown field: script"));
+  assert.ok(checkSecurityTxt(`${real}Canonical: http://plain.example/.well-known/security.txt
+`, Date.now()).length > 0);
+  assert.ok(checkSecurityTxt(`${real}Canonical: https://burn-note.example/elsewhere.txt
+`, Date.now()).length > 0);
+  assert.ok(checkSecurityTxt(`# see https://somewhere.example
+${real}`, Date.now()).includes("a comment contains a URL"));
   const address = ["someone", "example.invalid"].join("@");
   assert.ok(checkSecurityTxt(`Contact: https://example.invalid/report\nExpires: 2999-01-01T00:00:00Z\n# ${address}\n`, Date.now()).includes("contains an email address"));
   assert.deepEqual(checkSecurityTxt("Contact: https://example.invalid/report\n", Date.now()), ["needs exactly one valid Expires field"]);
   // The real file starts failing on the day it expires.
-  const real = await read("public/.well-known/security.txt");
   assert.deepEqual(checkSecurityTxt(real, Date.UTC(2100, 0, 1)), ["Expires is in the past"]);
+});
+
+// Round 2 of the review: the owner's documented post-deploy edits must pass,
+// and half-done or hostile versions of them must not.
+
+test("the post-deploy security.txt, with the Canonical line docs/deploy.md asks for, passes both checks", async () => {
+  const real = await read("public/.well-known/security.txt");
+  const deployed = `${real}Canonical: https://burn-note.example.org/.well-known/security.txt
+`;
+  assert.deepEqual(checkSecurityTxt(deployed, Date.now()), []);
+  assert.deepEqual(checkServedOrigins(".well-known/security.txt", deployed), []);
+});
+
+test("served files may name no other origin, apart from the SVG namespace", async () => {
+  assert.deepEqual(checkServedOrigins("favicon.svg", await read("public/favicon.svg")), []);
+  assert.equal(checkServedOrigins("favicon.svg", '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://x.example/a.png"/></svg>').length, 1);
+  assert.equal(checkServedOrigins("js/app.js", 'fetch("https://tracker.example/c")').length, 1);
+  assert.deepEqual(checkServedOrigins("js/app.js", 'fetch("/api/secrets")'), []);
+});
+
+test("README status markers: the committed README is consistent", async () => {
+  assert.deepEqual(checkReadmeStatus(await read("README.md")), []);
+});
+
+test("README status markers: the owner's post-deploy edit passes and a half-done one fails", async () => {
+  const readme = await read("README.md");
+  const url = "https://burn-note-demo.netlify.app";
+  const deployed = readme
+    .replace("<!-- deployment-status: not-deployed -->", `<!-- deployment-status: deployed ${url} -->`)
+    .replace(/\*\*Not deployed yet\.\*\*[^|]*/, `${url} `);
+  assert.deepEqual(checkReadmeStatus(deployed), []);
+  const markerOnly = readme.replace("<!-- deployment-status: not-deployed -->", `<!-- deployment-status: deployed ${url} -->`);
+  assert.ok(checkReadmeStatus(markerOnly).length >= 1, "marker changed but the README still says not deployed");
+  const urlOnly = readme.replace("Not deployed yet", `Live at ${url}`);
+  assert.ok(checkReadmeStatus(urlOnly).length >= 1, "URL added but the marker still says not deployed");
+  const ciRun = readme.replace("<!-- ci-status: not-run -->", "<!-- ci-status: run -->").split("not yet run on GitHub").join("run on GitHub");
+  assert.deepEqual(checkReadmeStatus(ciRun), []);
+  assert.ok(checkReadmeStatus(readme.replace("<!-- ci-status: not-run -->", "<!-- ci-status: run -->")).length >= 1);
+  assert.ok(checkReadmeStatus(`${readme}
+![ci](https://img.shields.io/badge/ci-passing-green)
+`).includes("the README shows a badge"));
+});
+
+test("the committed ruleset requires exactly the workflow's job, by the name Actions reports", async () => {
+  const workflow = await read(".github/workflows/ci.yml");
+  assert.deepEqual(workflowCheckNames(workflow), ["verify"]);
+  const ruleset = JSON.parse(await read(".github/rulesets/main.json"));
+  assert.deepEqual(checkRuleset(ruleset, [workflow]), []);
+  // Renaming the job without updating the ruleset is caught.
+  assert.deepEqual(checkRuleset(ruleset, [workflow.replace(/^ {2}verify:/m, "  test:")]), [
+    "requires a check no workflow job reports: verify",
+    "does not require the workflow job: test",
+  ]);
+  // A job with a display name reports that name.
+  const named = ["jobs:", "  verify:", "    name: Tests and scans", "    runs-on: ubuntu-latest", ""].join("\n");
+  assert.deepEqual(workflowCheckNames(named), ["Tests and scans"]);
+});
+
+test("negative control: the fixture ruleset is rejected", async () => {
+  const problems = checkRuleset(JSON.parse(await read("test/fixtures/bad-ruleset/main.json")), [await read(".github/workflows/ci.yml")]);
+  for (const expected of ["enforcement is not active", "has bypass actors", "no pull_request rule", "requires a check no workflow job reports: build"]) {
+    assert.ok(problems.includes(expected), expected);
+  }
+});
+
+test("only the production deploy context uses the production store", async () => {
+  assert.equal(storeNameForContext("production"), STORE_NAME);
+  for (const context of ["deploy-preview", "branch-deploy", "dev", "", undefined, null, "Production", "production "]) {
+    assert.equal(storeNameForContext(context), NON_PRODUCTION_STORE_NAME, String(context));
+  }
+  for (const name of ["create", "reveal", "sweep"]) {
+    const source = await read(`netlify/functions/${name}.mjs`);
+    assert.ok(source.includes("getStore({ name: storeNameForContext(context?.deploy?.context)"), name);
+  }
 });
