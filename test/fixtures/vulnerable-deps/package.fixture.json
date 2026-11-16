@@ -1,0 +1,9 @@
+{
+  "name": "negative-control-vulnerable-deps",
+  "version": "0.0.0",
+  "private": true,
+  "description": "NEGATIVE-CONTROL FIXTURE. Pins a release with a published critical advisory so the dependency audit can be shown failing. Never installed.",
+  "dependencies": {
+    "minimist": "1.2.5"
+  }
+}

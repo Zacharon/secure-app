@@ -1,0 +1,11 @@
+# NEGATIVE-CONTROL FIXTURE. A workflow actionlint must reject: a job with no
+# runner and an expression that reads a step which does not exist.
+# It is not under .github/workflows, so GitHub never runs it.
+name: fixture
+
+on: push
+
+jobs:
+  test:
+    steps:
+      - run: echo "${{ steps.missing.outputs.value }}"

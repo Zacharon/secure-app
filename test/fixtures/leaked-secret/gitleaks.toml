@@ -1,0 +1,3 @@
+# Default gitleaks rules with no allowlist, for the negative control.
+[extend]
+useDefault = true

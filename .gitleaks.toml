@@ -1,0 +1,8 @@
+# Secret scan config. Default gitleaks rules, minus the one fixture that
+# exists to prove the scanner works (see scripts/scan-secrets.mjs).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Negative-control fixture with synthetic values"
+paths = ['''^test/fixtures/leaked-secret/''']
