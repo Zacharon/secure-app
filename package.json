@@ -1,0 +1,34 @@
+{
+  "name": "burn-note",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One-time secret sharing. The browser encrypts, the server stores ciphertext only, the link works once.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "demo": "node demo.mjs",
+    "test": "node --test \"test/*.test.js\"",
+    "lint": "eslint .",
+    "audit:deps": "node scripts/audit-deps.mjs",
+    "scan:secrets": "node scripts/scan-secrets.mjs",
+    "lint:workflows": "node scripts/lint-workflows.mjs",
+    "probe:race": "node scripts/race-probe.mjs",
+    "browser-check": "node scripts/browser-check.mjs",
+    "facts": "node scripts/readme-facts.mjs",
+    "dev": "node scripts/local-server.mjs --port 8787",
+    "live-check": "node scripts/live-check.mjs",
+    "deploy:plan": "node scripts/deploy.mjs"
+  },
+  "dependencies": {
+    "@netlify/blobs": "11.1.9"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.15.0",
+    "globals": "17.14.0",
+    "jsdom": "31.0.1"
+  }
+}
