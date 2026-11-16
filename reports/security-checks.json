@@ -1,0 +1,408 @@
+{
+  "generatedBy": "node demo.mjs",
+  "summary": {
+    "total": 20,
+    "passed": 20
+  },
+  "tests": {
+    "total": 92,
+    "passed": 92,
+    "failed": 0,
+    "skipped": 0
+  },
+  "phases": [
+    "Requirements",
+    "Design",
+    "Implementation",
+    "Verification",
+    "Release",
+    "Operations"
+  ],
+  "limits": {
+    "maxPlaintextBytes": 4096,
+    "ciphertextBytes": 4114,
+    "ttlSeconds": [
+      3600,
+      86400,
+      604800
+    ],
+    "idRandomBits": 128,
+    "keyBits": 256
+  },
+  "checks": [
+    {
+      "id": "SC-01",
+      "phase": "Design",
+      "title": "A link works once",
+      "evidence": [
+        "src/server/store.js",
+        "test/handlers.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Two reads of one id returned 200, 404, and the ciphertext was gone from the store."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The same two reads against a fixture store that never deletes returned 200, 200, so the test can tell the difference."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-02",
+      "phase": "Design",
+      "title": "Simultaneous readers: one wins",
+      "evidence": [
+        "src/server/store.js",
+        "test/fixtures/broken-stores.js",
+        "docs/threat-model.md"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "20 reads of one id started together: 1 got the ciphertext. In-memory store only; see \"Not verified\" for the hosted store."
+      },
+      "control": {
+        "pass": true,
+        "detail": "Against a fixture store that reads and then deletes with no claim, more than one of the 20 got it (20)."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-03",
+      "phase": "Requirements",
+      "title": "Opening a link does not use it up",
+      "evidence": [
+        "public/js/reveal-page.js",
+        "netlify/functions/reveal.mjs",
+        "test/pages.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "GET and HEAD on the reveal endpoint returned 405, 405 and left the secret stored. Loading the reveal page made 0 requests."
+      },
+      "control": {
+        "pass": true,
+        "detail": "Pressing Reveal made 1 POST request and showed the secret."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-04",
+      "phase": "Design",
+      "title": "Unread secrets expire",
+      "evidence": [
+        "src/server/ids.js",
+        "src/server/store.js",
+        "netlify/functions/sweep.mjs"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "A read one second after expiry returned 404 with 0 store reads. An id claiming an expiry beyond the longest lifetime returned 404. The sweep deleted 1 expired ciphertext."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A secret with a longer lifetime, read at the same moment, returned 200."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-05",
+      "phase": "Implementation",
+      "title": "Oversized input is refused",
+      "evidence": [
+        "src/server/http.js",
+        "public/js/crypto.js",
+        "public/js/limits.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "A request body over 8192 bytes returned 413 with a Content-Length and 413 when streamed without one. The browser code refused a 4097-byte secret. Nothing was stored."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A secret of exactly 4096 bytes was accepted (201)."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-06",
+      "phase": "Implementation",
+      "title": "Only one request shape is accepted",
+      "evidence": [
+        "src/server/validate.js",
+        "test/validate.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "11 malformed create requests all returned 400 and stored nothing. The ciphertext must be exactly 5486 characters, so the endpoint cannot hold files."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The well-formed request returned 201."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-07",
+      "phase": "Implementation",
+      "title": "The API is same-origin and JSON only",
+      "evidence": [
+        "src/server/http.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Requests marked cross-site and same-site by the browser returned 403, 403. A text/plain body returned 415. No response carried a CORS header."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The same request marked same-origin returned 201."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-08",
+      "phase": "Design",
+      "title": "A changed ciphertext is detected",
+      "evidence": [
+        "public/js/crypto.js",
+        "test/crypto.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "4 changes (ciphertext, auth tag, IV, key) each failed AES-GCM authentication."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The untouched ciphertext decrypted to the original text."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-09",
+      "phase": "Design",
+      "title": "The server never receives the key or the plaintext",
+      "evidence": [
+        "public/js/create-page.js",
+        "public/js/api.js",
+        "public/js/crypto.js",
+        "test/pages.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Across a create and a reveal driven through the real pages, the key and the plaintext appeared in 0 requests, 0 log lines and 0 store keys. Fields sent: ciphertext+iv+ttl+v | id. A 1-byte and a 4096-byte secret produce ciphertexts of the same length, 5486 characters."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The key in the link fragment did decrypt the secret in the recipient's page, so it is the real key and it travels only in the link."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-10",
+      "phase": "Implementation",
+      "title": "A secret containing HTML is shown as text",
+      "evidence": [
+        "public/js/reveal-page.js",
+        "test/fixtures/unsafe-render.js",
+        "test/pages.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "A secret made of a <script>, an <img onerror> and a <b> was revealed through the real page: it appeared character for character, created 0 elements and ran no script."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The same secret given to a fixture renderer that parses HTML did run its script in the same test browser, so the test can see script execution."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-11",
+      "phase": "Implementation",
+      "title": "Static files are served with the security headers",
+      "evidence": [
+        "public/_headers",
+        "scripts/lib/policy.mjs",
+        "test/fixtures/bad-headers/_headers"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "public/_headers gives all 6 sampled paths the full header set. The policy is: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      },
+      "control": {
+        "pass": true,
+        "detail": "The fixture headers file (inline script, a CDN origin, no HSTS) was rejected with 18 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-12",
+      "phase": "Implementation",
+      "title": "Every API response carries the security headers",
+      "evidence": [
+        "src/server/http.js",
+        "test/handlers.test.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Responses with status 201, 200, 404, 400, 413, 415, 403, 405, 503, 500 all carried no-store, nosniff, HSTS, no-referrer and a deny-all CSP."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A bare response with no headers set was rejected with 8 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-13",
+      "phase": "Implementation",
+      "title": "No inline script and no third-party origin",
+      "evidence": [
+        "public/index.html",
+        "public/s/index.html",
+        "scripts/lib/policy.mjs",
+        "test/fixtures/bad-html/inline-script.html"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "3 pages (404.html, index.html, s/index.html) have no inline script, style or event handler, and load everything from this site. 14 served files name no other origin."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The fixture page (inline script, CDN script, inline style, onload) was rejected with 6 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-14",
+      "phase": "Design",
+      "title": "Ids cannot be guessed",
+      "evidence": [
+        "src/server/ids.js",
+        "src/server/validate.js",
+        "public/js/limits.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Each id takes 16 bytes (128 bits) from crypto.getRandomValues. 2000 generated ids were all different. 8 malformed ids returned 400 with 0 store reads. A well-formed id that was never issued returned 404."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The id the server issued returned 200."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-15",
+      "phase": "Operations",
+      "title": "Logs hold no secret, ciphertext or full id",
+      "evidence": [
+        "src/server/log.js",
+        "src/server/handlers.js",
+        "docs/operations.md"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "4 log lines from a create, two reveals and a refused request contained 0 of: ciphertext, IV, full id, id random part, client address, user agent. The logger dropped fields that are not on its list."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The create and reveal events were logged and share a one-way 8-character tag, so one secret's life can still be followed."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-16",
+      "phase": "Operations",
+      "title": "Intake can be closed, by the owner or by a storage cap",
+      "evidence": [
+        "src/server/store.js",
+        "src/server/handlers.js",
+        "docs/operations.md"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "With the kill switch set, a create returned 503 and the sweep left the switch alone. With the cap set to 2 and 2 secrets stored, the sweep closed intake and the next create returned 503."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A secret stored earlier could still be read (200) while intake was closed. Once the stored secrets expired, the sweep reopened intake and a create returned 201."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-17",
+      "phase": "Implementation",
+      "title": "API functions are POST-only and rate limited per IP",
+      "evidence": [
+        "netlify/functions/create.mjs",
+        "netlify/functions/reveal.mjs",
+        "netlify/functions/sweep.mjs"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "Config read from the function files: create is POST /api/secrets, 10 per 60 s per IP; reveal is POST /api/secrets/reveal, 30 per 60 s per IP; sweep has a schedule and no URL. The limit itself is enforced by Netlify and is not exercised here."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A fixture config with no rate limit and no method restriction was rejected with 3 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-18",
+      "phase": "Verification",
+      "title": "CI actions are pinned and the token is read-only",
+      "evidence": [
+        ".github/workflows/ci.yml",
+        "scripts/lib/policy.mjs",
+        "test/fixtures/bad-workflow/unpinned.yml"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "1 workflow (ci.yml): top-level permissions are contents: read, and all 2 action references are pinned to a 40-character commit SHA."
+      },
+      "control": {
+        "pass": true,
+        "detail": "The fixture workflow (tag pin, write-all, pull_request_target) was rejected with 3 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-19",
+      "phase": "Operations",
+      "title": "Disclosure route is published and uses no email",
+      "evidence": [
+        "public/.well-known/security.txt",
+        "SECURITY.md"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "security.txt has an https contact (GitHub private vulnerability reporting), an expiry date in the future and no email address. SECURITY.md names the same contact."
+      },
+      "control": {
+        "pass": true,
+        "detail": "A fixture security.txt with a mailto contact and a past expiry date was rejected with 3 violations."
+      },
+      "pass": true
+    },
+    {
+      "id": "SC-20",
+      "phase": "Implementation",
+      "title": "Errors say nothing about the inside",
+      "evidence": [
+        "src/server/http.js",
+        "src/server/handlers.js"
+      ],
+      "blocked": {
+        "pass": true,
+        "detail": "When the store threw, both endpoints returned 500 with the fixed body {\"error\":\"internal\"}. The exception text appeared in 0 responses and 0 log lines, and a refused request was not echoed back."
+      },
+      "control": {
+        "pass": true,
+        "detail": "Both failures were still logged, by error class only (2 lines), so they are not silent."
+      },
+      "pass": true
+    }
+  ]
+}

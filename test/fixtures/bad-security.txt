@@ -1,0 +1,4 @@
+# NEGATIVE-CONTROL FIXTURE. A security.txt the check must reject: a mailto
+# contact instead of an https URL, and an expiry date in the past.
+Contact: mailto:security-team
+Expires: 2020-01-01T00:00:00Z

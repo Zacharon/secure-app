@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- NEGATIVE-CONTROL FIXTURE. A page the HTML check must reject. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Fixture</title>
+    <script src="https://cdn.example.com/widget.js"></script>
+    <style>body { color: red; }</style>
+  </head>
+  <body onload="track()">
+    <p style="color: blue">Fixture</p>
+    <script>window.inlineRan = true;</script>
+  </body>
+</html>

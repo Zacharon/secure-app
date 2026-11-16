@@ -1,0 +1,8 @@
+# NEGATIVE-CONTROL FIXTURE. A headers file the policy check must reject:
+# inline script allowed, a third-party script origin, no HSTS, no nosniff,
+# framing allowed, responses cacheable.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.example.com; style-src 'self' 'unsafe-inline'
+  Referrer-Policy: strict-origin-when-cross-origin
+  Cache-Control: public, max-age=3600
