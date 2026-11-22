@@ -154,8 +154,8 @@ export function createSecretStore(blobs) {
           }
         }
       }
-      // The brake counts what is still in the store after this run: unread
-      // secrets, plus expired keys this run had no time to delete. Counting
+      // The brake counts what is still in the store after this run: unexpired
+      // secret records, plus expired keys this run had no time to delete. Counting
       // only unread secrets let short-lived junk pile up faster than the
       // sweep removes it while intake stayed open.
       const load = stored + skipped;
