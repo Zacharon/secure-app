@@ -75,7 +75,7 @@ Each row names the control and the file, test or pipeline step behind it. `SC-nn
 | Implementation | A revealed secret is written as text, and lint bans the DOM calls that parse HTML | [public/js/reveal-page.js](public/js/reveal-page.js), [eslint.config.js](eslint.config.js), SC-10, [test/lint.test.js](test/lint.test.js) | Tested locally |
 | Implementation | Fixed error vocabulary. Nothing from a request or an exception is echoed | [src/server/http.js](src/server/http.js), SC-20 | Tested locally |
 | Implementation | Per-IP rate limit declared on both endpoints | [netlify/functions/create.mjs](netlify/functions/create.mjs), [netlify/functions/reveal.mjs](netlify/functions/reveal.mjs), SC-17 | Config checked; Netlify enforces it, not exercised |
-| Implementation | Drafts and previews use a separate store from production, chosen by the deploy context Netlify passes each function | [src/server/store.js](src/server/store.js), SC-17 | Code checked; the context comes from Netlify, not exercised |
+| Implementation | Drafts and previews of this code use a separate store from production, chosen by the deploy context Netlify passes each function. Changed code in a preview could open any store, so Deploy Previews stay off | [src/server/store.js](src/server/store.js), SC-17 | Code checked; the context comes from Netlify, not exercised |
 | Verification | Unit, page and end-to-end tests, including the real function files against Netlify's local Blobs server | [test/](test/) | Run locally |
 | Verification | A negative control for every gate: a committed fixture the gate must reject | [test/fixtures/](test/fixtures/) | Run locally |
 | Verification | Scanner gates pass only on the tool's documented success exit with a well-formed empty report. A crash or odd exit is an error | [scripts/lib/tool-results.mjs](scripts/lib/tool-results.mjs), [test/tool-results.test.js](test/tool-results.test.js) | Run locally |
@@ -100,7 +100,7 @@ Every number in this README is in this table. The table is written by `node scri
 | Fact | Value | Read from |
 |---|---|---|
 | Security checks passing | 22 of 22 | `reports/security-checks.json` |
-| Tests passing | 133 of 133 | `reports/security-checks.json` |
+| Tests passing | 135 of 135 | `reports/security-checks.json` |
 | Largest secret | 4096 bytes of UTF-8 text | `public/js/limits.js` |
 | Stored size of every secret | 4114 bytes, whatever its length | `public/js/limits.js` |
 | Lifetimes offered | 1 hour, 1 day, 7 days | `public/js/limits.js` |
@@ -110,7 +110,7 @@ Every number in this README is in this table. The table is written by `node scri
 | Rate limit, create | 10 requests per 60 seconds per IP | `netlify/functions/create.mjs` |
 | Rate limit, reveal | 30 requests per 60 seconds per IP | `netlify/functions/reveal.mjs` |
 | Expired-data sweep | @hourly | `netlify/functions/sweep.mjs` |
-| Hourly intake threshold (not a hard cap) | 5000 unread secrets, counted by the hourly sweep | `src/server/store.js` |
+| Hourly intake threshold (not a hard cap) | 5000 stored secrets (unread, or expired and not yet deleted), counted by the hourly sweep | `src/server/store.js` |
 | One client at the create limit reaches the threshold in | 8.3 hours | `src/server/store.js, netlify/functions/create.mjs` |
 | Addresses at the create limit that reach it within one hour | 9 | `src/server/store.js, netlify/functions/create.mjs` |
 | Longest permitted unread lifetime | 7 days | `public/js/limits.js` |
@@ -180,6 +180,7 @@ Stated plainly, because a reader should not have to find them.
 - **The intake threshold is an hourly check, not a cap.** The sweep counts stored secrets once an hour and closes intake when the count is at or over the threshold. Between sweeps, storage can overshoot it. If the sweep fails, intake stays as the last sweep left it. Expired secrets stay stored until a sweep deletes them. A single patient client, staying under the per-IP rate limit, can fill it on its own. The facts table gives how long that takes and the longest permitted unread lifetime. Expiry alone does not reopen intake: the next successful sweep after the junk has expired does, and while sweeps keep failing it stays closed, for as long as that lasts. A purge (docs/operations.md) clears junk sooner.
 - **The rate limit is per IP and per domain.** Many addresses, each under the limit, fill the threshold faster. Every deploy is also reachable at its own permalink domain, which gets its own budget. Old deploys should be deleted (see [docs/operations.md](docs/operations.md)).
 - **An earlier production deploy keeps running its own code.** Netlify keeps every deploy reachable at a permalink, and an earlier production deploy still uses the production store. After a security fix, the earlier deploy stays exploitable until it is deleted.
+- **The non-production store is not swept.** The scheduled sweep runs only on the published deploy and opens only the production store. Expired data from draft deploys is refused but stays stored until deleted by hand (docs/deploy.md).
 - **The free hosting tier has a usage ceiling.** A flood can make the site unavailable. It cannot expose a secret.
 - **No accounts, no audit trail, no recovery.** An operator cannot tell who created or read a secret and cannot restore one.
 - **No independent human review.** No third party has audited this, and the owner has not yet reviewed the code.

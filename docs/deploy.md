@@ -56,7 +56,7 @@ node demo.mjs
 netlify deploy --prod --message "commit <short sha>"
 ```
 
-Note: the hourly sweep is a scheduled function. Netlify runs those only on the published production deploy, not on drafts.
+Note: the hourly sweep is a scheduled function. Netlify runs those only on the published production deploy, not on drafts, and that sweep opens only the production store. Secrets and claim markers that drafts write to `secrets-nonproduction` are refused once expired but are never swept: list them with `netlify blobs:list secrets-nonproduction` and delete them by hand after testing.
 
 Note: every deploy stays reachable at its own permalink, and an earlier production deploy keeps running its own functions against the production store. After each production deploy, delete the earlier ones you do not need, and always the ones a security fix replaced. `live-check --previous <permalink>` reports whether an earlier deploy's API still answers. It can say "still answers" (FAIL) or UNKNOWN, and never "gone": proving a deploy was deleted needs a positive sign of Netlify's own answer for a deleted deploy, such as a specific header or content type, and none has been observed because nothing has been deployed. A plain 404 is the expected answer, but a truncated body or another server could give one too. After deleting a deploy, open its permalink by hand and confirm Netlify's not-found page. Once that answer has been seen, `classifyPreviousDeploy` in `scripts/live-check.mjs` can be taught to recognise it. See "If a vulnerability is reported" in [operations.md](operations.md).
 
@@ -74,7 +74,7 @@ Note: every deploy stays reachable at its own permalink, and an earlier producti
 
 Once the repository is public, the project can be connected to it in the Netlify UI so that every push to `main` builds and deploys. `netlify.toml` already carries the settings that needs. This trades the owner's explicit deploy step for convenience, and it makes the GitHub account part of the trust root as well.
 
-If you do this, **keep Deploy Previews switched off.** A Deploy Preview builds and runs the code of a pull request, from anyone who can open one, on Netlify. The store choice by deploy context keeps a preview off the production store, but the preview still runs unreviewed code under this site's name and budget. Not verified until deployed.
+If you do this, **keep Deploy Previews switched off.** A Deploy Preview builds and runs the code of a pull request, from anyone who can open one, on Netlify. The store choice by deploy context is made by this repository's own functions, so it only holds while a deploy runs this code. A preview runs the pull request's code, which can open any store on the site, the production one included, because Netlify shares a site's stores across all of its deploys. Turning previews off is the control; the store choice is not. A preview also runs that code under this site's name and budget. Not verified until deployed.
 
 ## Rolling back
 

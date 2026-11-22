@@ -322,6 +322,23 @@ test("the sweep stops deleting at its per-run limit and says so", async () => {
   assert.deepEqual(result, { stored: 0, deleted: 3, skipped: 2, intake: "open" });
 });
 
+test("regression: an expired backlog the sweep cannot clear in one run closes intake", async () => {
+  // One address at the create limit makes 600 one-hour secrets an hour, more
+  // than one sweep deletes. Counting only unread secrets kept intake open
+  // while the expired backlog grew every hour (sprint review, 2026-11-21).
+  const app = setup();
+  for (let index = 0; index < 5; index += 1) {
+    await app.blobs.set(`s/${newId(3600, NOW - 2 * 3600 * 1000)}`, "{}");
+  }
+  const limits = { maxDeletesPerRun: 1, intakeThreshold: 4 };
+  let result = await handleSweep({ ...app.options, limits });
+  assert.deepEqual(result, { stored: 0, deleted: 1, skipped: 4, intake: "full" });
+  assert.equal((await app.create((await sealed()).body)).status, 503);
+  // Once the backlog is below the threshold again, the brake lifts.
+  result = await handleSweep({ ...app.options, limits });
+  assert.deepEqual(result, { stored: 0, deleted: 1, skipped: 3, intake: "open" });
+});
+
 // Regression tests for the cross-vendor review (DIRECTION.md, section 4).
 
 /**

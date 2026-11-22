@@ -110,7 +110,8 @@ export async function decryptSecret({ ciphertext, iv }, keyText, cryptoImpl = gl
     throw new DecryptError("authentication failed");
   }
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(unpad(padded));
+    // ignoreBOM keeps a leading U+FEFF: it is part of the secret, not a marker.
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(unpad(padded));
   } catch (error) {
     if (error instanceof DecryptError) {
       throw error;

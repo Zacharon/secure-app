@@ -141,3 +141,12 @@ test("the redemption verifier is derived from the key, differs from it, and chan
   assert.notEqual((await redemptionProof((await encryptSecret("x")).key)).verifier, first.verifier);
   await assert.rejects(redemptionProof(key.slice(0, -2)), DecryptError);
 });
+
+test("regression: a secret that starts with U+FEFF comes back unchanged", async () => {
+  // TextDecoder drops a leading byte order mark unless told not to, so the
+  // recipient got different text from what was sent (sprint review, 2026-11-21).
+  for (const text of ["﻿secret", "﻿", "﻿﻿two"]) {
+    const sealed = await encryptSecret(text);
+    assert.equal(await decryptSecret(sealed, sealed.key), text);
+  }
+});

@@ -33,8 +33,9 @@ export const OWNER_SWITCH_KEY = "meta/closed";
 export const BRAKE_KEY = "meta/brake";
 
 export const SWEEP_DEFAULTS = Object.freeze({
-  // The sweep closes intake when it counts this many unread secrets. It is an
-  // hourly threshold, not a hard bound: see docs/operations.md.
+  // The sweep closes intake when unread secrets plus expired keys it could not
+  // yet delete reach this many. It is an hourly threshold, not a hard bound:
+  // see docs/operations.md.
   intakeThreshold: 5000,
   // A scheduled function has 30 seconds. Stop deleting well before that.
   maxDeletesPerRun: 400,
@@ -153,12 +154,17 @@ export function createSecretStore(blobs) {
           }
         }
       }
+      // The brake counts what is still in the store after this run: unread
+      // secrets, plus expired keys this run had no time to delete. Counting
+      // only unread secrets let short-lived junk pile up faster than the
+      // sweep removes it while intake stayed open.
+      const load = stored + skipped;
       // The sweep reads and writes only its own key, so an owner closing
       // intake while a sweep runs cannot be undone by it.
       const braked = (await blobs.get(BRAKE_KEY)) !== null;
-      if (!braked && stored >= intakeThreshold) {
+      if (!braked && load >= intakeThreshold) {
         await blobs.set(BRAKE_KEY, "full");
-      } else if (braked && stored < intakeThreshold) {
+      } else if (braked && load < intakeThreshold) {
         await blobs.delete(BRAKE_KEY);
       }
       return { stored, deleted, skipped, intake: await this.intake() };

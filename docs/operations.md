@@ -84,11 +84,11 @@ The first run prints the plan and deletes nothing. A purge also deletes real use
 
 ## The automatic intake threshold, and what it does not do
 
-The sweep counts unread secrets once an hour. When the count is at or over the threshold in `src/server/store.js`, it sets `meta/brake` and the create function answers 503. When the count drops below, it deletes `meta/brake`. That makes it an hourly intake threshold, not a bound on storage:
+The sweep counts unread secrets, plus expired keys it had no time to delete in that run, once an hour. When the count is at or over the threshold in `src/server/store.js`, it sets `meta/brake` and the create function answers 503. When the count drops below, it deletes `meta/brake`. That makes it an hourly intake threshold, not a bound on storage:
 
 - Between two sweeps nothing stops new secrets, so storage overshoots the threshold by up to an hour of creates.
 - If a sweep fails, `meta/brake` stays as the previous sweep left it, set or not.
-- Expired secrets stay stored until a sweep deletes them, and one sweep deletes at most a fixed number per run.
+- Expired secrets stay stored until a sweep deletes them, and one sweep deletes at most a fixed number per run. What a run could not delete counts toward the threshold, so a backlog of short-lived junk that outgrows the sweep closes intake instead of growing unseen.
 - One patient client staying under the per-IP rate limit fills it on its own, and a handful of addresses fill it within an hour. The README facts table has both figures, computed from the code.
 - Every deploy permalink is a separate domain for the rate limit, which aggregates by IP and domain on the free plan. That multiplies what one client can send.
 
