@@ -72,7 +72,7 @@ The logic, including the owner closing intake while a sweep is lifting the brake
 
 **3. Remove everything.** Delete the project in the Netlify UI. Whether that also deletes the site-wide Blobs store has not been checked. If it matters, empty the store first by listing it with `netlify blobs:list secrets` and deleting the keys.
 
-**Purging junk.** If storage has been filled with junk, intake stays closed until the junk has expired and successful sweeps have deleted enough of it to bring the count below the threshold. Expiry alone does not reopen it, and failed sweeps leave it closed for as long as they keep failing. Junk can be kept for up to the longest permitted unread lifetime (the README facts table gives it). To clear it sooner, delete stored secrets by expiry range. The ids carry their own expiry, so the key list is enough to choose:
+**Purging junk.** If storage has been filled with junk, the brake stays set until the junk has expired and successful sweeps have deleted enough of it to bring the count below the threshold; intake then reopens unless the owner's switch is also set. A purge lowers the next sweep's count. Expiry alone does not reopen it, and failed sweeps leave it closed for as long as they keep failing. Junk can be kept for up to the longest permitted unread lifetime (the README facts table gives it). To clear it sooner, delete stored secrets by expiry range. The ids carry their own expiry, so the key list is enough to choose:
 
 ```sh
 netlify blobs:list secrets --json > keys.json
@@ -84,7 +84,7 @@ The first run prints the plan and deletes nothing. A purge also deletes real use
 
 ## The automatic intake threshold, and what it does not do
 
-The sweep counts unread secrets, plus expired keys it had no time to delete in that run, once an hour. When the count is at or over the threshold in `src/server/store.js`, it sets `meta/brake` and the create function answers 503. When the count drops below (which, with a large expired backlog, can take several sweeps), it deletes `meta/brake`. That makes it an hourly intake threshold, not a bound on storage:
+The sweep counts unexpired secret records, plus expired keys it had no time to delete in that run, once an hour. When the count is at or over the threshold in `src/server/store.js`, it sets `meta/brake` and the create function answers 503. When the count drops below (which, with a large expired backlog, can take several sweeps), it deletes `meta/brake`. That makes it an hourly intake threshold, not a bound on storage:
 
 - Between two sweeps nothing stops new secrets, so storage overshoots the threshold by up to an hour of creates.
 - If a sweep fails, `meta/brake` stays as the previous sweep left it, set or not.
