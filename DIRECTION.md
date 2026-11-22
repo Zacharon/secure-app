@@ -157,6 +157,15 @@ A re-review of `17885e6..952043e` confirmed the core design under the documented
 
 Two notes from the same review are now in the README's known limits: a failed delete after a won claim still returns the secret to the winner and the claim stops any second winner, deliberately; and a previewer that has the full link and performs the POST redemption consumes the secret, so only passive fetches are safe.
 
+### Review pass, 2026-11-20
+
+A review pass over all six portfolio repositories (claims against evidence, then a code review) found two wording faults here, both in `docs/threat-model.md`. Neither changes the code or a result.
+
+- "What each failure does" named the delete as step 4. In the numbered design above it, the delete is step 5.
+- T08 said the server only ever receives ciphertext. It also receives the IV, the lifetime, the verifier's hash and, at reveal, the verifier. The README's table already said this exactly.
+
+Noted and not changed: `scripts/deploy.mjs` passes the Netlify CLI path to a shell unquoted, so a `NETLIFY_BIN` path with a space would break the confirmed deploy. That path has never run and the owner sets the variable. The review re-ran `node demo.mjs` (133 tests, 22 checks), lint, the dependency audit, the secret scan over the tree and history, and the workflow lint, each with its negative control, before and after the edit.
+
 ## 5. Verification
 
 Run from the repository root after `npm ci`. Observed results are from the build machine (Windows, Node 24.16.0) on 2026-11-16.
