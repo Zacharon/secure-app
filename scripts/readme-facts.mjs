@@ -52,7 +52,7 @@ export async function collectFacts() {
     ["Rate limit, create", limit(create), "netlify/functions/create.mjs"],
     ["Rate limit, reveal", limit(reveal), "netlify/functions/reveal.mjs"],
     ["Expired-data sweep", sweep.schedule, "netlify/functions/sweep.mjs"],
-    ["Hourly intake threshold (not a hard cap)", `${SWEEP_DEFAULTS.intakeThreshold} stored secrets (unread, or expired and not yet deleted), counted by the hourly sweep`, "src/server/store.js"],
+    ["Hourly intake threshold (not a hard cap)", `${SWEEP_DEFAULTS.intakeThreshold} unread secrets plus expired keys (secrets and claim markers) not yet deleted, counted by the hourly sweep`, "src/server/store.js"],
     [
       "One client at the create limit reaches the threshold in",
       `${(SWEEP_DEFAULTS.intakeThreshold / (create.rateLimit.windowLimit * (3600 / create.rateLimit.windowSize))).toFixed(1)} hours`,

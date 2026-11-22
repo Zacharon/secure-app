@@ -171,6 +171,8 @@ An independent review by another AI vendor in the same pass found four more, eac
 - **The preview-store claim reached further than the code** (major, wording). Choosing the store by deploy context is done by this repository's own functions, so it only holds while a deploy runs this code; a Deploy Preview runs a pull request's code, which can open any store on the site. The README row, `docs/deploy.md` and T26 now say that turning previews off is the control.
 - **The non-production store is never swept** (minor, wording). The scheduled sweep runs on the published deploy and opens only the production store. `docs/deploy.md` and the README's known limits now say so and how to clear it.
 
+A review of that repair by the same vendor found two sentences it had left behind: the facts table called the count "stored secrets" although it also counts expired claim markers, and the README, `docs/operations.md` and T15 still said the next successful sweep reopens intake, while the new regression test shows a sweep can leave enough backlog to keep it closed. Both now say what the code does.
+
 Noted and not changed: `scripts/deploy.mjs` passes the Netlify CLI path to a shell unquoted, so a `NETLIFY_BIN` path with a space would break the confirmed deploy. That path has never run and the owner sets the variable. The review re-ran `node demo.mjs` (133 tests and 22 checks before, 135 tests and 22 checks after), lint, the dependency audit, the secret scan over the tree and history, and the workflow lint, each with its negative control, and `npm run browser-check` with headless Edge 158 (10 of 10).
 
 ## 5. Verification
