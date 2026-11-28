@@ -1,7 +1,7 @@
 // Request validation. The server accepts exactly one shape per endpoint and
 // refuses everything else, including extra fields.
 
-import { BASE64URL_PATTERN, LIMITS } from "../../public/js/limits.js";
+import { LIMITS, isBase64UrlOfLength } from "../../public/js/limits.js";
 import { RequestError } from "./http.js";
 import { isWellFormedId } from "./ids.js";
 
@@ -14,10 +14,6 @@ function assertExactKeys(body, keys) {
   if (actual.length !== keys.length || actual.some((key, index) => key !== keys[index])) {
     throw new RequestError("invalid_request");
   }
-}
-
-function isBase64UrlOfLength(value, length) {
-  return typeof value === "string" && value.length === length && BASE64URL_PATTERN.test(value);
 }
 
 // SHA-256 output and the verifier are both 32 bytes, 43 base64url characters.

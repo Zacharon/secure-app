@@ -59,3 +59,7 @@ export const ID_PATTERN = /^[0-9a-z]{6,8}\.[A-Za-z0-9_-]{22}$/;
 export const FRAGMENT_PATTERN = /^([0-9a-z]{6,8}\.[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 
 export const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
+
+export function isBase64UrlOfLength(value, length) {
+  return typeof value === "string" && value.length === length && BASE64URL_PATTERN.test(value);
+}

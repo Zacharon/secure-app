@@ -47,7 +47,7 @@ test("create page: a secret becomes a link whose key is only in the fragment", a
 
   assert.equal(page.document.getElementById("create-form").hidden, true);
   assert.equal(page.document.getElementById("secret-input").value, "");
-  assert.match(page.document.getElementById("expiry-note").textContent, /deleted on .* GMT/);
+  assert.match(page.document.getElementById("expiry-note").textContent, /expires on .* GMT/);
   page.document.getElementById("copy-button").click();
   await waitFor(() => page.clipboard.text !== null, "copy");
   assert.equal(page.clipboard.text, link);

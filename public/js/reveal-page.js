@@ -16,10 +16,10 @@ const MESSAGES = {
   not_found:
     "This secret is not available. It was already opened, it expired, or the link is wrong. If you did not open it, tell the sender: someone else may have.",
   undecryptable:
-    "The server returned the secret, but it could not be decrypted with the key in this link. It has been deleted from the server. Ask the sender for a new link.",
-  rate_limited: "Too many requests from this network. Wait a minute and try again. The secret has not been opened.",
-  network: "Could not reach the server. Check the connection and try again.",
-  unexpected: "The server refused the request. Try again in a minute.",
+    "This browser could not decrypt the secret. This link has been used. Ask the sender for a new link.",
+  rate_limited: "Too many requests from this network. Wait a minute and try again.",
+  network: "No secret was received. The link may already have been used. Ask the sender for a new link if needed.",
+  unexpected: "No usable secret was received. The link may already have been used. Ask the sender for a new link if needed.",
 };
 
 /** Write a decrypted secret into the page as plain text. */

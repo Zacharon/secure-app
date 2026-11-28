@@ -12,8 +12,8 @@ const MESSAGES = {
   too_large: `That is too long. The limit is ${LIMITS.maxPlaintextBytes} bytes.`,
   rate_limited: "Too many requests from this network. Wait a minute and try again.",
   intake_closed: "New secrets are not being accepted right now.",
-  network: "Could not reach the server. Nothing was stored.",
-  unexpected: "The server refused the request. Nothing was stored.",
+  network: "No link was received. The secret may already be stored.",
+  unexpected: "The server refused the request or sent an incomplete reply. We could not confirm whether the secret was stored.",
   no_crypto: "This browser could not encrypt the secret. Nothing was sent.",
 };
 
@@ -54,7 +54,7 @@ export function initCreatePage({ document, location, fetchImpl, clipboard }) {
       );
       // The key goes after "#". Browsers do not send that part to any server.
       link.value = `${location.origin}/s/#${buildFragment(id, key)}`;
-      expiry.textContent = `Unread, it is deleted on ${new Date(expiresAt * 1000).toUTCString()}.`;
+      expiry.textContent = `An unread secret expires on ${new Date(expiresAt * 1000).toUTCString()}.`;
       input.value = "";
       updateCounter();
       form.hidden = true;
