@@ -281,7 +281,7 @@ One-time setup, the draft-deploy path, the follow-up steps and rollback are in [
 | `src/server/` | The API logic: validation, ids, storage, HTTP helpers, logging |
 | `scripts/` | The security checks, the policy functions, the local server and the command-line tools |
 | `test/` | Tests, and `fixtures/` holding the negative controls |
-| `docs/` | Threat model, operations, deploy |
+| `docs/` | [Architecture](docs/architecture.md), threat model, operations, deploy |
 | `reports/` | The committed output of `node demo.mjs` |
 | `.github/` | The CI workflow and the branch ruleset |
 | `demo.mjs` | The one command |

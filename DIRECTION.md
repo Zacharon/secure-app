@@ -53,6 +53,7 @@ The owner's rules for the build: keep it simple, document everything, use free t
 | A real-browser check kept out of `demo.mjs` and CI | Put it in CI | It needs a browser, and whether headless Chrome starts on a GitHub runner without extra flags could not be tested here. It was run by hand with Edge |
 | Fixture lockfile stored as `package-lock.fixture.json` | `package-lock.json` in the fixture folder | Scanners and GitHub's dependency alerts look for the standard name and would report the deliberate flaw as this project's |
 | Secret-scan fixture uses a made-up generic API key | A provider-format token | A realistic provider token can trip GitHub push protection when the owner publishes |
+| Browser API client validates success replies and uses fixed errors | Leave the pages to infer success from parsed JSON. Give each page its own parser. Retry automatically. | The client already owns POST and JSON handling. One parser lets both pages handle incomplete replies consistently. A lost reply can follow a real write or consume, so the client reports uncertainty and sends no automatic retry. |
 
 ### Dependencies and tools
 
@@ -178,6 +179,10 @@ A second review of the repairs asked for two more precise words: the count is of
 A third review, after the sprint's repair cap, found the recovery sentences still tied to junk expiring and a sweep succeeding. In the follow-up round (2026-11-22) they were rewritten from the code: the first sweep whose count is below the threshold clears `meta/brake`; the count falls through deletion of expired junk or a purge; the brake is cleared before the sweep reads the intake status, so a sweep that fails after that has still cleared it; and the owner's switch still governs intake.
 
 Noted and not changed: `scripts/deploy.mjs` passes the Netlify CLI path to a shell unquoted, so a `NETLIFY_BIN` path with a space would break the confirmed deploy. That path has never run and the owner sets the variable. The review re-ran `node demo.mjs` (133 tests and 22 checks before, 135 tests and 22 checks after), lint, the dependency audit, the secret scan over the tree and history, and the workflow lint, each with its negative control, and `npm run browser-check` with headless Edge 158 (10 of 10).
+
+### Browser response pass
+
+The narrow baseline accepted successful replies missing required fields and retained service response text in a client error. The local candidate validates replies at the client boundary and reports unconfirmed delivery without guessing whether the operation happened. The offline dependency install failed because a locked package was absent from the cache. The [architecture progress record](docs/architecture-progress.md) gives the before and after commands, limited local checks and review status.
 
 ## 5. Verification
 
