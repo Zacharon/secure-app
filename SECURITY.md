@@ -10,7 +10,7 @@ Please do not open a public issue for a vulnerability. No email address is publi
 
 The same route is published for the running site in `/.well-known/security.txt` (source: `public/.well-known/security.txt`).
 
-Status of this route: the link above works only after the repository is public and private vulnerability reporting is switched on in its settings. Both are steps the owner has not taken yet. See "Owner steps" in the README.
+Status of this route: the repository is public, but private vulnerability reporting is not yet switched on in its settings, so the link above does not work yet. See "Remaining setup" in the README.
 
 ## What to include
 

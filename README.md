@@ -9,8 +9,8 @@ It is a small application on purpose. Every security decision in it fits in one 
 
 | | |
 |---|---|
-| Live URL | **Not deployed yet.** Deploying is the owner's decision. The steps are in [docs/deploy.md](docs/deploy.md) |
-| CI | The workflow in `.github/workflows/ci.yml` is **not yet run on GitHub**. Nothing has been pushed. The branch ruleset that would make it binding is a committed file, not applied |
+| Live URL | **Not deployed yet.** The deploy steps are in [docs/deploy.md](docs/deploy.md) |
+| CI | The workflow in `.github/workflows/ci.yml` is **not yet run on GitHub**. The repository is pushed and public, and GitHub has recorded no run of the workflow. The branch ruleset that would make it binding is a committed file, not applied |
 | Who wrote it | The code and these documents were written by an AI agent under the owner's direction. See [DIRECTION.md](DIRECTION.md). The owner has not reviewed the code yet. An independent AI review from another vendor found defects, which were fixed and are logged in DIRECTION.md, section 4 |
 | Data | Every secret, key and finding in the tests and fixtures is synthetic |
 | Compliance | This is not a certified or audited product and makes no compliance claim |
@@ -89,7 +89,7 @@ Each row names the control and the file, test or pipeline step behind it. `SC-nn
 | Operations | Deny-by-default logging: no secret, ciphertext, verifier, id or address | [src/server/log.js](src/server/log.js), SC-15, [docs/operations.md](docs/operations.md) | Designed and tested locally, not observed in operation |
 | Operations | Owner's kill switch, separate from an automatic hourly intake threshold that the sweep sets and lifts | [src/server/store.js](src/server/store.js), [netlify/functions/sweep.mjs](netlify/functions/sweep.mjs), SC-04, SC-16 | Designed and tested locally, not observed in operation |
 | Operations | Owner purge of stored secrets by expiry range, plan-only by default | [scripts/purge.mjs](scripts/purge.mjs), [docs/operations.md](docs/operations.md) | Selection tested; never run against a store |
-| Operations | Disclosure route with no personal email: `security.txt` and GitHub private vulnerability reporting | [public/.well-known/security.txt](public/.well-known/security.txt), [SECURITY.md](SECURITY.md), SC-19 | File checked; the route works only after the owner publishes |
+| Operations | Disclosure route with no personal email: `security.txt` and GitHub private vulnerability reporting | [public/.well-known/security.txt](public/.well-known/security.txt), [SECURITY.md](SECURITY.md), SC-19 | File checked; private vulnerability reporting is not yet switched on in the repository settings, so the route does not work yet |
 | Operations | What to monitor and how to take the service down | [docs/operations.md](docs/operations.md) | Written, not set up |
 
 ## Facts
@@ -192,8 +192,8 @@ Nothing here has been deployed, so these have not been observed. `node scripts/l
 | Not verified | Why not | What will show it |
 |---|---|---|
 | Any behaviour on Netlify at all | No site exists | The first deploy |
-| The CI workflow | Nothing has been pushed, so it is not yet run on GitHub. It was linted locally | The first push |
-| The branch ruleset | It is a committed file. No repository exists to apply it to | Applying it (Owner steps) and opening a pull request with a failing check |
+| The CI workflow | The repository is pushed and public, but the workflow is not yet run on GitHub. It was linted locally | The first workflow run |
+| The branch ruleset | It is a committed file, not applied to the repository | Applying it (see Remaining setup) and opening a pull request with a failing check |
 | Headers as Netlify serves them | They were read from `public/_headers` with this project's own reader, not Netlify's | `live-check`: "static headers as served" |
 | TLS, the HTTPS redirect and HSTS in practice | The local server speaks plain HTTP | `live-check`: "http redirects to https" |
 | Rate limiting, and whether permalink domains get separate budgets | Netlify enforces it. Only the declared config is checked | `live-check --probe-rate-limit`, run against the main URL and a permalink |
@@ -253,14 +253,15 @@ node scripts/live-check.mjs <the URL the deploy prints> --probe-rate-limit --pre
 
 One-time setup, the draft-deploy path, the follow-up steps and rollback are in [docs/deploy.md](docs/deploy.md).
 
-## Owner steps
+## Remaining setup
 
-1. Review the code and add any corrections to [DIRECTION.md](DIRECTION.md), section 3.
-2. Decide the public repository name. `SECURITY.md` and `security.txt` assume `Zacharon/secure-app`. If the name differs, change both. A test keeps them in agreement.
-3. Publish the repository, then switch on private vulnerability reporting in its settings so the disclosure link works.
-4. Apply the branch ruleset, which is not applied yet: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`. Without it, a failing CI run blocks nothing.
-5. Switch on two-factor authentication for the Netlify account, then deploy as in [docs/deploy.md](docs/deploy.md). If the site is ever linked to GitHub, keep Deploy Previews off.
-6. Run the live check. Then change the `deployment-status` marker at the top of this file to `deployed` with the URL, put the URL and what the check showed in the Live URL row, and add the `Canonical:` line to `security.txt`. The tests accept that edit and refuse a half-done one.
+These steps have not been done yet.
+
+1. Switch on private vulnerability reporting in the repository settings so the disclosure link in `SECURITY.md` works.
+2. Apply the branch ruleset: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`. Without it, a failing CI run blocks nothing.
+3. Switch on two-factor authentication for the Netlify account, then deploy as in [docs/deploy.md](docs/deploy.md). If the site is ever linked to GitHub, keep Deploy Previews off.
+4. Run the live check. Then change the `deployment-status` marker at the top of this file to `deployed` with the URL, put the URL and what the check showed in the Live URL row, and add the `Canonical:` line to `security.txt`. The tests accept that edit and refuse a half-done one.
+5. A human code review. Corrections from it go in [DIRECTION.md](DIRECTION.md), section 3.
 
 ## What I would do next
 
