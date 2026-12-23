@@ -5,12 +5,12 @@ Burn Note sends a password or a key as a link that can be opened once. The brows
 It is a small application on purpose. Every security decision in it fits in one file and can be explained in a sentence, and each one has a check that tries to break it. It has not been deployed, so everything below about running it is design and local testing, not observed operation.
 
 <!-- deployment-status: not-deployed -->
-<!-- ci-status: not-run -->
+<!-- ci-status: run -->
 
 | | |
 |---|---|
 | Live URL | **Not deployed yet.** The deploy steps are in [docs/deploy.md](docs/deploy.md) |
-| CI | The workflow in `.github/workflows/ci.yml` is **not yet run on GitHub**. The repository is pushed and public, and GitHub has recorded no run of the workflow. The branch ruleset that would make it binding is a committed file, not applied |
+| CI | The workflow in `.github/workflows/ci.yml` runs on every pull request and every push to `main`. The branch ruleset that would make it binding is a committed file, not applied |
 | Who wrote it | The code and these documents were written by an AI agent under the owner's direction. See [DIRECTION.md](DIRECTION.md). The owner has not reviewed the code yet. An independent AI review from another vendor found defects, which were fixed and are logged in DIRECTION.md, section 4 |
 | Data | Every secret, key and finding in the tests and fixtures is synthetic |
 | Compliance | This is not a certified or audited product and makes no compliance claim |
@@ -79,7 +79,7 @@ Each row names the control and the file, test or pipeline step behind it. `SC-nn
 | Verification | Unit, page and end-to-end tests, including the real function files against Netlify's local Blobs server | [test/](test/) | Run locally |
 | Verification | A negative control for every gate: a committed fixture the gate must reject | [test/fixtures/](test/fixtures/) | Run locally |
 | Verification | Scanner gates pass only on the tool's documented success exit with a well-formed empty report. A crash or odd exit is an error | [scripts/lib/tool-results.mjs](scripts/lib/tool-results.mjs), [test/tool-results.test.js](test/tool-results.test.js) | Run locally |
-| Verification | CI: lint, tests, report drift, dependency audit, secret scan, workflow lint | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Linted; not yet run on GitHub |
+| Verification | CI: lint, tests, report drift, dependency audit, secret scan, workflow lint | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Linted, and [run on GitHub](https://github.com/Zacharon/secure-app/actions/workflows/ci.yml) |
 | Verification | CI actions pinned to commit SHAs, read-only token, scanners pinned by checksum | [.github/workflows/ci.yml](.github/workflows/ci.yml), SC-18 | Checked locally |
 | Verification | A branch ruleset requiring the CI job, pull requests, and no force push or deletion on `main` | [.github/rulesets/main.json](.github/rulesets/main.json), SC-18 | File only, not applied |
 | Verification | The flow driven in a real browser against the local server, including proof that the browser enforces the CSP | [scripts/browser-check.mjs](scripts/browser-check.mjs) | Run by hand with Edge |
@@ -192,7 +192,6 @@ Nothing here has been deployed, so these have not been observed. `node scripts/l
 | Not verified | Why not | What will show it |
 |---|---|---|
 | Any behaviour on Netlify at all | No site exists | The first deploy |
-| The CI workflow | The repository is pushed and public, but the workflow is not yet run on GitHub. It was linted locally | The first workflow run |
 | The branch ruleset | It is a committed file, not applied to the repository | Applying it (see Remaining setup) and opening a pull request with a failing check |
 | Headers as Netlify serves them | They were read from `public/_headers` with this project's own reader, not Netlify's | `live-check`: "static headers as served" |
 | TLS, the HTTPS redirect and HSTS in practice | The local server speaks plain HTTP | `live-check`: "http redirects to https" |
