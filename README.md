@@ -89,7 +89,7 @@ Each row names the control and the file, test or pipeline step behind it. `SC-nn
 | Operations | Deny-by-default logging: no secret, ciphertext, verifier, id or address | [src/server/log.js](src/server/log.js), SC-15, [docs/operations.md](docs/operations.md) | Designed and tested locally, not observed in operation |
 | Operations | Owner's kill switch, separate from an automatic hourly intake threshold that the sweep sets and lifts | [src/server/store.js](src/server/store.js), [netlify/functions/sweep.mjs](netlify/functions/sweep.mjs), SC-04, SC-16 | Designed and tested locally, not observed in operation |
 | Operations | Owner purge of stored secrets by expiry range, plan-only by default | [scripts/purge.mjs](scripts/purge.mjs), [docs/operations.md](docs/operations.md) | Selection tested; never run against a store |
-| Operations | Disclosure route with no personal email: `security.txt` and GitHub private vulnerability reporting | [public/.well-known/security.txt](public/.well-known/security.txt), [SECURITY.md](SECURITY.md), SC-19 | File checked; private vulnerability reporting is not yet switched on in the repository settings, so the route does not work yet |
+| Operations | Disclosure route with no personal email: `security.txt` and GitHub private vulnerability reporting | [public/.well-known/security.txt](public/.well-known/security.txt), [SECURITY.md](SECURITY.md), SC-19 | File checked. Private vulnerability reporting was switched on on 2026-12-26; no report has come in yet |
 | Operations | What to monitor and how to take the service down | [docs/operations.md](docs/operations.md) | Written, not set up |
 
 ## Facts
@@ -256,11 +256,10 @@ One-time setup, the draft-deploy path, the follow-up steps and rollback are in [
 
 These steps have not been done yet.
 
-1. Switch on private vulnerability reporting in the repository settings so the disclosure link in `SECURITY.md` works.
-2. Apply the branch ruleset: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`. Without it, a failing CI run blocks nothing.
-3. Switch on two-factor authentication for the Netlify account, then deploy as in [docs/deploy.md](docs/deploy.md). If the site is ever linked to GitHub, keep Deploy Previews off.
-4. Run the live check. Then change the `deployment-status` marker at the top of this file to `deployed` with the URL, put the URL and what the check showed in the Live URL row, and add the `Canonical:` line to `security.txt`. The tests accept that edit and refuse a half-done one.
-5. A human code review. Corrections from it go in [DIRECTION.md](DIRECTION.md), section 3.
+1. Apply the branch ruleset: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`. Without it, a failing CI run blocks nothing.
+2. Switch on two-factor authentication for the Netlify account, then deploy as in [docs/deploy.md](docs/deploy.md). If the site is ever linked to GitHub, keep Deploy Previews off.
+3. Run the live check. Then change the `deployment-status` marker at the top of this file to `deployed` with the URL, put the URL and what the check showed in the Live URL row, and add the `Canonical:` line to `security.txt`. The tests accept that edit and refuse a half-done one.
+4. A human code review. Corrections from it go in [DIRECTION.md](DIRECTION.md), section 3.
 
 ## What I would do next
 

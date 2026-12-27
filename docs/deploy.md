@@ -66,7 +66,7 @@ Note: every deploy stays reachable at its own permalink, and an earlier producti
 2. Open the site in a browser, create a secret, open the link in a private window, and reveal it. Check the browser console for Content-Security-Policy errors: there should be none.
 3. In the README, change the marker `<!-- deployment-status: not-deployed -->` to `<!-- deployment-status: deployed <url> -->`, put the URL in the Live URL row in place of the "not deployed" text, and move each item that the live check confirmed out of "Not verified". The hygiene test checks that the marker and the text agree, so a half-done edit fails.
 4. Add a `Canonical:` line with the site's `security.txt` URL to `public/.well-known/security.txt`. The checks accept it: they validate the fields, not a count of URLs.
-5. In the GitHub repository settings, switch on private vulnerability reporting, so the contact link in `security.txt` works. Apply the branch ruleset, which is not applied yet: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`.
+5. Apply the branch ruleset, which is not applied yet: `gh api --method POST repos/Zacharon/secure-app/rulesets --input .github/rulesets/main.json`.
 6. Try the kill switch once: `netlify blobs:set secrets meta/closed yes`, confirm the create form reports that intake is closed, then `netlify blobs:delete secrets meta/closed`.
 7. Draft a deploy, create a secret on its URL, and confirm with `netlify blobs:list secrets` that it did not land in the production store.
 
